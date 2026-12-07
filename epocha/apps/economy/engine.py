@@ -278,6 +278,7 @@ def process_economy_tick_new(
                 zone_type=zone.zone_type,
                 default_sigma=default_sigma,
                 default_scale=default_scale,
+                essential_good_codes=essential_good_codes,
             )
 
             if quantity > 0:
