@@ -172,6 +172,24 @@ class TestClearingPrices:
         )
         assert execute_trades(orders, prices, supply, demand) == []
 
+    def test_no_supply_keeps_a_previous_price_at_the_ceiling(self):
+        """Characterization pin: a ceiling price persists into a null-supply tick.
+
+        The no-supply branch returns the previous price whatever its value, so
+        a price reached at 100 times the base price in one tick is carried
+        unchanged into the next. Retained output is then valued at that price
+        without an exchange (documented in the market module docstring and in
+        whitepaper section 4.8).
+        """
+        base_price = 3.0
+        ceiling = 100 * base_price
+        inventories = _buyers(10, holdings=0.0, cash=100.0)
+        prices, branches = self._clear(
+            inventories, ESSENTIAL, {"subsistence": ceiling}, {"subsistence": base_price}
+        )
+        assert prices["subsistence"] == 300.0
+        assert branches["subsistence"] == ClearingBranch.NO_SUPPLY
+
     def test_flat_essential_demand_equal_to_supply_is_free_good(self):
         """SC-003: gaps 0.5 and 0.25, supply 0.75, a zero-cash buyer with gap 0.5."""
         inventories = [

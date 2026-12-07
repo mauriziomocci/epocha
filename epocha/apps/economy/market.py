@@ -28,7 +28,7 @@ dL/dt = 2 k (p - p*) z(p) < 0 for every p != p*. The discrete process
 p <- p + k z(p) converges only with a small enough step (near p* the
 condition is k < 2 / |z'(p*)|), which is why the old loop needed a step
 cap. The root is therefore found directly (``_clear_good``), without an
-adjustment rate, an iteration count or the risk of oscillating. Where the
+adjustment rate, a convergence loop or the risk of oscillating. Where the
 demand has a flat stretch at the level S every price of the stretch is a
 root. For the essential good the lowest is taken (``MIN_PRICE``); for any
 other good the price is a deterministic point of the stretch, chosen by
@@ -64,9 +64,11 @@ does not enter: the price stays unchanged.
 
 Value of production. The output value V of the zone is valued at the
 clearing prices, the ceiling included. Where the supply is null the
-retained production is valued at the unchanged price of the previous tick,
-so no money is created at the ceiling without an exchange (decision D-10,
-D-07-E-7 of the spec of the newborn price defects).
+retained production is valued at the unchanged price of the previous tick.
+A price reached at the ceiling in one tick therefore persists into a later
+tick with null supply, and the output retained then is valued at the
+ceiling without an exchange; the bound Q * 100 * p_base per tick still holds
+(decision D-10, D-07-E-7 of the spec of the newborn price defects).
 
 Root finder: Brent (1973), ``scipy.optimize.brentq``.
 """
@@ -91,11 +93,11 @@ MAX_PRICE_RATIO = 100.0
 # demand at every price). A numerical floor, not a model value. Tunable
 # design parameter.
 MIN_PRICE = 0.01
-# Smallest discretionary quantity an agent will order: below it the want is
-# dropped to zero (it makes aggregate demand discontinuous, see the module
-# docstring, and bounds the clearing error at this quantity per agent). A
-# numerical cutoff with no empirical source: a tunable tolerance, kept at
-# its pre-existing value.
+# Discretionary quantity threshold: at or below it the want is dropped to
+# zero (the test is a strict `>`, so exactly this value is dropped too). It
+# makes aggregate demand discontinuous, see the module docstring, and bounds
+# the clearing error at this quantity per agent. A numerical cutoff with no
+# empirical source: a tunable tolerance, kept at its pre-existing value.
 _MIN_DISCRETIONARY_QUANTITY = 0.01
 # Subsistence need per agent per essential good per tick.
 # Extracted on 2026-04-18 as part of the Demography Plan 1 integration

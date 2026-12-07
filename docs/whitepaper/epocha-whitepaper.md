@@ -565,8 +565,8 @@ multi-factor extension following standard applied CGE practice
 (Shoven and Whalley 1992). `market.py` clears each zone-local market
 one good at a time (Walras 1874): the price of a good is the root of
 `D(p) = S`, with the demand `D` re-evaluated at each candidate price and
-`S` the offer, found directly on `ln p` without an adjustment rate or an
-iteration cap. The discretionary demand is zero below a threshold, so `D` can be discontinuous: the root may not exist, and then the price stops at the jump with a residual `|D - S|` of at most that threshold per agent. Cash sits outside the goods markets, so the zone market is
+`S` the offer, found directly on `ln p` without an adjustment rate or a
+loop that runs until it converges (the root finder is bounded, see §4.8). The discretionary demand is zero below a threshold, so `D` can be discontinuous: the root may not exist, and then the price stops at the jump with a residual `|D - S|` of at most that threshold per agent. Cash sits outside the goods markets, so the zone market is
 a set of separable partial equilibria and the instability examples of
 Scarf (1960), which need cross-price effects between goods, do not arise;
 §4.8 gives the argument. The remaining modules cover the rest of the
@@ -2344,7 +2344,7 @@ where the velocity passed to the check is the income velocity (factor income / M
 
 ### Algorithm
 
-1. `process_economy_tick_new(simulation, tick)` (`epocha/apps/economy/engine.py`) orchestrates the nine steps; every iteration order feeding order-sensitive state is pinned (id-ordered querysets, sorted goods, stable essential-first trade sort, RNG derived from the simulation seed and tick), so the economic step is deterministic given its inputs. Those inputs include agent decisions and the LLM-derived wealth and zone assignments they produce, which are not seed-reproducible (§3.4); two identically-seeded runs therefore do not reproduce bit-identical state — only bit-identical economic arithmetic over whatever inputs each run's LLM decisions generated.
+1. `process_economy_tick_new(simulation, tick, non_producing_agent_ids)` (`epocha/apps/economy/engine.py`) orchestrates the nine steps; every iteration order feeding order-sensitive state is pinned (id-ordered querysets, sorted goods, stable essential-first trade sort, RNG derived from the simulation seed and tick), so the economic step is deterministic given its inputs. Those inputs include agent decisions and the LLM-derived wealth and zone assignments they produce, which are not seed-reproducible (§3.4); two identically-seeded runs therefore do not reproduce bit-identical state — only bit-identical economic arithmetic over whatever inputs each run's LLM decisions generated.
 2. Per zone: `compute_agent_output` (equation 4.42) adds production to inventories and the ledger; `clearing_prices` (4.43) clears each good of the zone (goods in sorted order, a DEBUG record for every branch other than the interior root) and `collect_supply_and_demand` re-collects the orders at the clearing prices with the same anchors; `execute_trades` rations the short side proportionally with running totals and the engine settles essential goods first under a buyer-cash affordability guard.
 3. `partition_output_value` (4.44) computes rent, wages, and profit summing to `V_z`; the engine credits payees resolved simulation-wide (living out-of-zone owners included, dead owners excluded) and ledgers each factor income; taxation debits earners and credits the treasury with the running total actually collected, only when a Government exists.
 4. Step 8 recomputes `M` from living agents' circulating cash, evaluates the Fisher diagnostic (4.45), updates wealth and the median-relative mood thresholds, and the banking layer recalculates deposits (§4.2.2).
@@ -2361,7 +2361,7 @@ where the velocity passed to the check is the income velocity (factor income / M
 - **Demand heuristic**: discretionary demand allocates a fixed cash fraction across non-essential goods by inverse-elasticity weights — a budget-constrained heuristic approximating a proper demand system (Deaton and Muellbauer 1980); agents do not demand goods they are themselves offering (wash-trade exclusion).
 - **Per-good decomposition, common budget ignored**: each good is cleared on its own, so an agent's essential want (up to its whole cash) and its discretionary want (up to 10% of cash) are sized independently; the settlement affordability guard scales the trades down when together they exceed the cash, essential goods first. With one essential good the combined want reaches `1.1 · c`; with `k` essential goods, `k · c + 0.1 · c`.
 - **Free good at the floor**: in excess supply the essential good has no internal price; it clears at `MIN_PRICE`, a numerical guard and not a model value, because the demand is flat at the gap below `p_base` and the model has no stock or perishing. Consumers of the subsistence threshold (§3.3) read that floor.
-- **Unchanged price with null supply**: with an offer below `0.001` the price stays at the previous tick's value, with or without demand, so the price series does not signal a total shortage (the signal stays in the unmet demand); the production retained as reserve is valued at that unchanged price, so no money is created at the ceiling without an exchange.
+- **Unchanged price with null supply**: with an offer below `0.001` the price stays at the previous tick's value, with or without demand, so the price series does not signal a total shortage (the signal stays in the unmet demand); the production retained as reserve is valued at that unchanged price. A price reached at the ceiling in one tick therefore persists into a later tick with null supply, and the output retained then is valued at the ceiling without an exchange; the bound `Q · 100 · p_base` per tick still holds.
 - **Money created in shortage**: `V` is valued at the clearing prices, so a shortage of the essential good creates at most `Q · min(C_b/S, p_base·(G/S)^(1/ε))` per tick (`Q` the quantity produced), and at the ceiling `Q · 100 · p_base`; removing that money would change the valuation of `V`, a ratified decision outside the scope of this layer.
 - **Single-currency market**: demand sizing and settlement operate on the primary currency only; multi-currency trading is not modeled.
 - **M scope**: measured money covers living agents' cash only — the government treasury, dead agents' cash, and banking-system interest sit outside circulation by design, and banking-type loan issuance/repayment is disclosed Diamond-Dybvig-style inside money (§4.2.2).
@@ -2921,6 +2921,8 @@ the correction are not comparable.
 - With an offer below `0.001` the price stays at the previous tick's value, so
   the price series (adaptive expectations of §4.2.1, subsistence threshold of
   §3.3) does not show a total shortage; the signal stays in the unmet demand.
+  A price reached at the ceiling persists into a later tick with null supply,
+  where the output retained is valued at it without an exchange.
 - The offer is perfectly inelastic and has no reserve price.
 - `ε = 0.3` for the essential good is the template value, attributed in the
   code to a literature source that was not verified against its text: a
