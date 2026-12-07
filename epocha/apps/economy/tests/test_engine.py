@@ -845,6 +845,20 @@ class TestSettlementDeterminismAndPriority:
         merchant_entry = next(e for e in agent_inventories if e["agent_id"] == merchant.id)
         assert merchant_entry["cash_amount"] == 0.0
 
+    def test_engine_passes_template_base_prices_to_order_sizing(self, simulation, setup_economy):
+        # FR-007: the essential demand curve is anchored on the template's
+        # base prices, the same anchor the price ceiling uses.
+        with patch(
+            "epocha.apps.economy.engine.collect_supply_and_demand",
+            wraps=engine_module.collect_supply_and_demand,
+        ) as mock_collect:
+            process_economy_tick_new(simulation, tick=1)
+
+        expected = {
+            g.code: g.base_price for g in GoodCategory.objects.filter(simulation=simulation)
+        }
+        assert mock_collect.call_args.kwargs["base_prices"] == expected
+
 
 @pytest.mark.django_db
 class TestFisherDiagnosticAggregation:

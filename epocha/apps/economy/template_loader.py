@@ -26,7 +26,8 @@ _GOODS_BASE = [
         "code": "subsistence",
         "name": "Subsistence goods",
         "is_essential": True,
-        # Houthakker & Taylor (1970); food elasticity ~0.2-0.5
+        # Houthakker & Taylor (1970); food elasticity ~0.2-0.5. Attribution
+        # not verified; the value is a tunable heuristic.
         "price_elasticity": 0.3,
     },
     {
@@ -45,7 +46,8 @@ _GOODS_BASE = [
         "code": "luxury",
         "name": "Luxury goods",
         "is_essential": False,
-        # Andreyeva et al. (2010); luxury elasticity ~1.5-2.5
+        # Andreyeva et al. (2010); luxury elasticity ~1.5-2.5. Attribution
+        # not verified; the value is a tunable heuristic.
         "price_elasticity": 2.0,
     },
     {

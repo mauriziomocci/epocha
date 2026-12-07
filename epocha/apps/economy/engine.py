@@ -358,15 +358,17 @@ def process_economy_tick_new(
             }
             for g in goods
         ]
+        # base_prices from template (GoodCategory.base_price): the absolute
+        # reference for the MAX_PRICE_RATIO cap (preventing cross-tick drift)
+        # and the anchor of the essential demand curve (FR-007).
+        template_base_prices = {g.code: g.base_price for g in goods}
         total_supply, total_demand, agent_orders = collect_supply_and_demand(
             agent_inventories,
             good_dicts,
             old_prices,
+            base_prices=template_base_prices,
         )
 
-        # base_prices from template (GoodCategory.base_price) used as absolute
-        # reference for MAX_PRICE_RATIO cap, preventing cross-tick drift.
-        template_base_prices = {g.code: g.base_price for g in goods}
         equilibrium_prices, converged = tatonnement_prices(
             old_prices,
             total_supply,

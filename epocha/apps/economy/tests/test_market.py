@@ -5,6 +5,8 @@ non-convergence caveat. Shoven & Whalley (1992) ch. 4 for applied
 CGE practice.
 """
 
+import pytest
+
 from epocha.apps.economy import market
 from epocha.apps.economy.market import (
     collect_supply_and_demand,
@@ -211,6 +213,60 @@ class TestCollectSupplyAndDemandDiscretionary:
         total_spend = sum(qty * market_prices[code] for code, qty in wants.items())
         budget = 1000.0 * market._DISCRETIONARY_SPEND_FRACTION
         assert total_spend <= budget + 1e-6
+
+
+class TestEssentialDemand:
+    """Essential demand d_i(p) = min(g_i * min(1, (p/p_base)^(-eps)), c_i/p).
+
+    Spec FR-007 and decision D-07-E-5. eps = 0.3 is a tunable heuristic
+    (the attribution to Houthakker and Taylor 1970 is not verified).
+    """
+
+    GOODS = [{"code": "subsistence", "is_essential": True, "price_elasticity": 0.3}]
+
+    def _want(self, *, holdings, cash, price, goods=None, **kwargs):
+        inventories = [
+            {
+                "agent_id": 1,
+                "holdings": {"subsistence": holdings},
+                "cash_amount": cash,
+                "is_hoarding": False,
+            }
+        ]
+        _, total_demand, orders = collect_supply_and_demand(
+            inventories, goods or self.GOODS, {"subsistence": price}, **kwargs
+        )
+        assert total_demand.get("subsistence", 0.0) == orders[0]["wants"].get("subsistence", 0.0)
+        return orders[0]["wants"].get("subsistence", 0.0)
+
+    def test_essential_want_is_price_elastic_above_base(self):
+        want = self._want(holdings=0.5, cash=100.0, price=2.0, base_prices={"subsistence": 1.0})
+        assert want == pytest.approx(0.5 * 2.0**-0.3, abs=1e-12)
+
+    def test_essential_want_is_cash_bounded(self):
+        want = self._want(holdings=0.5, cash=0.1, price=1.0, base_prices={"subsistence": 1.0})
+        assert want == pytest.approx(0.1, abs=1e-12)
+
+    def test_essential_want_is_flat_below_base(self):
+        """Guard of the flat part: below p_base the want is the whole gap."""
+        want = self._want(holdings=0.5, cash=100.0, price=0.5, base_prices={"subsistence": 1.0})
+        assert want == pytest.approx(0.5, abs=1e-12)
+
+    def test_negative_elasticity_of_an_essential_good_raises(self):
+        goods = [{"code": "subsistence", "is_essential": True, "price_elasticity": -0.1}]
+        with pytest.raises(ValueError, match="subsistence"):
+            self._want(
+                holdings=0.5,
+                cash=100.0,
+                price=2.0,
+                goods=goods,
+                base_prices={"subsistence": 1.0},
+            )
+
+    def test_anchor_falls_back_to_start_of_tick_price(self):
+        """Guard of the MKT-6 fallback: no base_prices, anchor = price, term 1."""
+        want = self._want(holdings=0.5, cash=100.0, price=4.0)
+        assert want == pytest.approx(0.5, abs=1e-12)
 
 
 class TestSettlementDeterminismUnits:

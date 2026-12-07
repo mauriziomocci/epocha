@@ -2303,6 +2303,12 @@ Equation (4.43) tâtonnement price update (Walras 1874; Shoven and Whalley 1992)
 
 with adjustment rate `λ = 0.03`, per-iteration change capped at ±50%, an absolute floor of `0.01`, and a ceiling of `100 ×` the template base price anchoring cross-tick drift; the iteration cap (100) is the explicit safety net for the Scarf (1960) non-convergence regime.
 
+Equation (4.43a) essential demand of agent `i` for an essential good at price `p` (decision D-07-E-5):
+
+  d_i(p) = min( g_i · min(1, (p / p_base)^(−ε)), c_i / p )
+
+where `g_i` is the agent's gap under `SUBSISTENCE_NEED_PER_AGENT`, `c_i` its cash, `p_base` the good's template base price (the fallback is the start-of-tick price) and `ε` the good's `price_elasticity`. Demand is constant-elasticity above `p_base`, flat below it, never above the physical gap (the model has no stockpiling demand) and never above what the agent can pay. `ε = 0.3` for `subsistence` is a tunable heuristic: its attribution to Houthakker and Taylor (1970) is not verified and carries no citation here. A negative `ε` raises `ValueError`, because demand would grow with price. One helper (`market._desired_quantity`) sizes the orders and every other demand evaluation of the market; non-essential demand is unchanged.
+
 Equation (4.44) conserved factor-income partition (Ricardo 1817; income approach to national accounts), per zone and tick:
 
   V_z = Σ_g q_zg · p_zg    and    V_z = R_z + W_z + Π_z

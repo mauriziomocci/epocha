@@ -2377,6 +2377,12 @@ Equazione (4.43) aggiornamento di prezzo del tâtonnement (Walras 1874; Shoven e
 
 con tasso di aggiustamento `λ = 0.03`, variazione per iterazione limitata a ±50%, un floor assoluto di `0.01` e un ceiling di `100 ×` il prezzo base del template che ancora la deriva cross-tick; il cap di iterazioni (100) è la rete di sicurezza esplicita per il regime di non-convergenza di Scarf (1960).
 
+Equazione (4.43a) domanda essenziale dell'agente `i` per un bene essenziale al prezzo `p` (decisione D-07-E-5):
+
+  d_i(p) = min( g_i · min(1, (p / p_base)^(−ε)), c_i / p )
+
+dove `g_i` è la lacuna dell'agente sotto `SUBSISTENCE_NEED_PER_AGENT`, `c_i` il suo contante, `p_base` il prezzo base del bene nel template (il ripiego è il prezzo di inizio tick) ed `ε` la `price_elasticity` del bene. La domanda ha elasticità costante sopra `p_base`, è piatta sotto, non supera mai la lacuna fisica (il modello non ha domanda di scorte) né ciò che l'agente può pagare. `ε = 0.3` per `subsistence` è un'euristica regolabile: l'attribuzione a Houthakker e Taylor (1970) non è verificata e qui non porta alcuna citazione. Un `ε` negativo solleva `ValueError`, perché la domanda crescerebbe col prezzo. Un solo aiutante (`market._desired_quantity`) dimensiona gli ordini e ogni altra valutazione di domanda del mercato; la domanda non essenziale non cambia.
+
 Equazione (4.44) partizione conservativa dei redditi da fattori (Ricardo 1817; approccio del reddito alla contabilità nazionale), per zona e tick:
 
   V_z = Σ_g q_zg · p_zg    e    V_z = R_z + W_z + Π_z

@@ -183,7 +183,8 @@ def _discretionary_budget_shares(non_essential_cats: list[dict]) -> dict[str, fl
     Shares are weighted by inverse price elasticity: share_i =
     (1/e_i) / sum_j(1/e_j), so shares sum to exactly 1 and a good with
     lower elasticity (more necessity-like, per the demand heterogeneity
-    documented in Houthakker & Taylor 1970) claims a proportionally
+    documented in Houthakker & Taylor 1970; attribution not verified, the
+    elasticity values are tunable heuristics) claims a proportionally
     larger, more stable slice of the budget.
 
     This is a documented heuristic, NOT a solved Marshallian demand
@@ -215,118 +216,161 @@ def _discretionary_budget_shares(non_essential_cats: list[dict]) -> dict[str, fl
     }
 
 
+def _resolve_anchors(
+    codes: list[str],
+    current_prices: dict[str, float],
+    base_prices: dict[str, float] | None,
+) -> dict[str, float]:
+    """Reference price per good: template base price, else start-of-tick price, else 1.0.
+
+    The MKT-6 rule (prefer the template's calibrated reference over this
+    tick's starting price, so the reference does not drift across ticks),
+    kept in one place for every caller that needs an anchor.
+    """
+    base_prices = base_prices or {}
+    return {code: base_prices.get(code, current_prices.get(code, 1.0)) for code in codes}
+
+
+def _agent_offers(inv: dict, essential_codes: set[str]) -> dict[str, float]:
+    """Price-independent supply of one agent.
+
+    A hoarding agent offers nothing. Otherwise it offers every holding
+    above the subsistence reserve (essential goods) or the whole holding
+    (non-essential goods).
+    """
+    if inv.get("is_hoarding", False):
+        return {}
+    offers: dict[str, float] = {}
+    for good_code, qty in inv["holdings"].items():
+        reserve = SUBSISTENCE_NEED_PER_AGENT if good_code in essential_codes else 0.0
+        surplus = max(0.0, qty - reserve)
+        if surplus > 0:
+            offers[good_code] = surplus
+    return offers
+
+
+def _essential_quantity(category: dict, inv: dict, price: float, anchor: float) -> float:
+    """Desired quantity of an essential good at ``price``.
+
+    d_i(p) = min(g_i * min(1, (p / p_base)^(-eps)), c_i / p)  (spec FR-007,
+    decision D-07-E-5), with g_i the gap under SUBSISTENCE_NEED_PER_AGENT,
+    c_i the cash, p_base the anchor and eps the good's price_elasticity.
+    Constant-elasticity demand above p_base, never above the physical gap
+    (no stockpiling demand in the model) and never above what the agent
+    can pay. eps is a tunable heuristic: the attribution of 0.3 to
+    Houthakker and Taylor (1970) is not verified. _MIN_PRICE_ELASTICITY is
+    not applied here (it floors the budget-share weights only).
+    """
+    elasticity = category.get("price_elasticity", 1.0)
+    if elasticity < 0:
+        raise ValueError(
+            f"Essential good {category['code']!r} has a negative price_elasticity "
+            f"({elasticity}): demand would grow with price and the clearing root "
+            "would not be unique."
+        )
+    gap = max(0.0, SUBSISTENCE_NEED_PER_AGENT - inv["holdings"].get(category["code"], 0.0))
+    price = max(price, EPSILON)
+    price_response = 1.0 if price <= anchor else (price / anchor) ** -elasticity
+    return min(gap * price_response, inv.get("cash_amount", 0.0) / price)
+
+
+def _discretionary_quantity(
+    code: str, inv: dict, offers: dict[str, float], price: float, budget_share: float
+) -> float:
+    """Desired quantity of a non-essential good: a bounded share of cash."""
+    # R3-2 fix (Round 3 re-audit, run wf_af84ed13-dc3): an agent must not
+    # project discretionary demand for a good it is itself offering this
+    # tick -- the matching sweep could pair the agent with itself, a wash
+    # trade that nets to zero on its inventory but inflates the measured
+    # transaction volume and hence velocity. An agent wanting to keep such
+    # goods simply hoards them. Documented trade-off (Round 4 re-audit):
+    # the skip also removes this agent's contribution to the good's NET
+    # excess demand, and the skipped per-good budget share is dropped for
+    # the tick rather than reallocated -- both accepted, as the pre-fix
+    # signal was inflated by demand that could only settle against itself.
+    if code in offers:
+        return 0.0
+    # The per-good spend is capped at _MAX_DISCRETIONARY_DEMAND * price,
+    # which can only reduce spend below the allocated share, never exceed
+    # it, so total spend across all non-essential goods never exceeds
+    # cash * _DISCRETIONARY_SPEND_FRACTION (MKT-5 fix).
+    budget = inv.get("cash_amount", 0.0) * _DISCRETIONARY_SPEND_FRACTION * budget_share
+    quantity = min(_MAX_DISCRETIONARY_DEMAND, budget / max(price, EPSILON))
+    return quantity if quantity > 0.01 else 0.0
+
+
+def _desired_quantity(
+    category: dict,
+    inv: dict,
+    offers: dict[str, float],
+    price: float,
+    anchor: float,
+    budget_share: float,
+) -> float:
+    """Quantity one agent wants of one good at ``price`` (single sizing rule)."""
+    if category["is_essential"]:
+        return _essential_quantity(category, inv, price, anchor)
+    return _discretionary_quantity(category["code"], inv, offers, price, budget_share)
+
+
 def collect_supply_and_demand(
     agent_inventories: list[dict],
     good_categories: list[dict],
     market_prices: dict[str, float],
+    base_prices: dict[str, float] | None = None,
 ) -> tuple[dict[str, float], dict[str, float], dict[str, list]]:
     """Collect supply and demand from all agents in a zone.
 
-    Supply: agents offer holdings above subsistence reserve.
-    Demand: agents want essential goods they lack, plus a budget-
-    constrained discretionary demand for non-essential goods -- each
-    agent allocates cash * _DISCRETIONARY_SPEND_FRACTION across all
-    non-essential goods (split by _discretionary_budget_shares), so
-    total discretionary spend never exceeds that budget regardless of
-    how many non-essential goods exist (MKT-5 fix).
+    Supply: agents offer holdings above subsistence reserve
+    (``_agent_offers``). Demand: one rule per agent and good
+    (``_desired_quantity``). Essential goods follow the price-elastic,
+    cash-bounded demand of decision D-07-E-5; non-essential goods get a
+    budget-constrained demand -- each agent allocates cash *
+    _DISCRETIONARY_SPEND_FRACTION across all non-essential goods (split by
+    _discretionary_budget_shares), so total discretionary spend never
+    exceeds that budget regardless of how many non-essential goods exist
+    (MKT-5 fix).
 
-    The budget bound above holds at the SIZING prices (this tick's
-    pre-clearing market_prices). Trades settle at the post-tatonnement
-    equilibrium prices, which can exceed the sizing prices, and
-    essential demand is a physical subsistence gap not sized by cash
-    at all -- so the REALIZED spend bound is enforced at settlement by
-    the engine's affordability guard, which scales each trade down to
-    the buyer's remaining cash (MKT-7 fix; see engine.py's trade
-    application loop).
+    Orders are sized at ``market_prices``, which callers set to the prices
+    the trades settle at. The engine's affordability guard (MKT-7) stays
+    as a defence for the cross-good overspend: an agent's essential and
+    discretionary wants are each bounded by its cash, not their sum.
 
     Args:
         agent_inventories: list of dicts with keys: agent_id, holdings,
             cash_amount, is_hoarding (bool).
         good_categories: list of dicts with keys: code, is_essential,
             price_elasticity.
-        market_prices: current prices per good.
+        market_prices: prices the orders are sized at.
+        base_prices: reference price per good for the essential demand
+            curve; falls back to ``market_prices`` (MKT-6 rule).
 
     Returns:
         (total_supply, total_demand, agent_orders) where agent_orders
         is a list of {agent_id, offers: {good: qty}, wants: {good: qty}}.
     """
+    essential_codes = {g["code"] for g in good_categories if g["is_essential"]}
+    shares = _discretionary_budget_shares([g for g in good_categories if not g["is_essential"]])
+    anchors = _resolve_anchors([g["code"] for g in good_categories], market_prices, base_prices)
+
     total_supply: dict[str, float] = {}
     total_demand: dict[str, float] = {}
     agent_orders: list[dict] = []
-
-    essential_codes = {g["code"] for g in good_categories if g["is_essential"]}
-    non_essential_cats = [g for g in good_categories if not g["is_essential"]]
-    discretionary_budget_share = _discretionary_budget_shares(non_essential_cats)
-    subsistence_need = SUBSISTENCE_NEED_PER_AGENT
-
     for inv in agent_inventories:
-        offers: dict[str, float] = {}
+        offers = _agent_offers(inv, essential_codes)
         wants: dict[str, float] = {}
-
-        # Supply: offer surplus above subsistence reserve
-        if not inv.get("is_hoarding", False):
-            for good_code, qty in inv["holdings"].items():
-                if good_code in essential_codes:
-                    surplus = max(0.0, qty - subsistence_need)
-                else:
-                    surplus = qty
-                if surplus > 0:
-                    offers[good_code] = surplus
-                    total_supply[good_code] = total_supply.get(good_code, 0.0) + surplus
-
-        # Demand: essential subsistence needs.
         for cat in good_categories:
-            if not cat["is_essential"]:
-                continue
             code = cat["code"]
-            current = inv["holdings"].get(code, 0.0)
-            need = max(0.0, subsistence_need - current)
-            if need > 0:
-                wants[code] = need
-                total_demand[code] = total_demand.get(code, 0.0) + need
-
-        # Discretionary demand: bounded budget split across non-essential
-        # goods (see _discretionary_budget_shares docstring). The
-        # per-good spend is capped at _MAX_DISCRETIONARY_DEMAND*price,
-        # which can only reduce spend below the allocated share, never
-        # exceed it -- so total spend across all non-essential goods
-        # never exceeds cash * _DISCRETIONARY_SPEND_FRACTION.
-        if non_essential_cats:
-            cash = inv.get("cash_amount", 0.0)
-            discretionary_budget = cash * _DISCRETIONARY_SPEND_FRACTION
-            for cat in non_essential_cats:
-                code = cat["code"]
-                # R3-2 fix (Round 3 re-audit, run wf_af84ed13-dc3): an
-                # agent must not project discretionary demand for a
-                # good it is itself offering this tick -- the matching
-                # sweep could pair the agent with itself, a wash trade
-                # that nets to zero on its inventory but inflates the
-                # measured transaction volume and hence velocity. An
-                # agent wanting to keep such goods simply hoards them.
-                # Documented trade-off (Round 4 re-audit): the skip
-                # also removes this agent's contribution to the good's
-                # NET excess demand (lowering the tatonnement price
-                # signal versus the pre-fix behavior), and the skipped
-                # per-good budget share is dropped for the tick rather
-                # than reallocated to other goods -- both accepted, as
-                # the pre-fix signal was inflated by demand that could
-                # only ever settle against the agent itself.
-                if code in offers:
-                    continue
-                price = max(market_prices.get(code, 1.0), EPSILON)
-                per_good_budget = discretionary_budget * discretionary_budget_share.get(code, 0.0)
-                discretionary = min(_MAX_DISCRETIONARY_DEMAND, per_good_budget / price)
-                if discretionary > 0.01:
-                    wants[code] = discretionary
-                    total_demand[code] = total_demand.get(code, 0.0) + discretionary
-
-        agent_orders.append(
-            {
-                "agent_id": inv["agent_id"],
-                "offers": offers,
-                "wants": wants,
-            }
-        )
+            quantity = _desired_quantity(
+                cat, inv, offers, market_prices.get(code, 1.0), anchors[code], shares.get(code, 0.0)
+            )
+            if quantity > 0:
+                wants[code] = quantity
+        for code, quantity in offers.items():
+            total_supply[code] = total_supply.get(code, 0.0) + quantity
+        for code, quantity in wants.items():
+            total_demand[code] = total_demand.get(code, 0.0) + quantity
+        agent_orders.append({"agent_id": inv["agent_id"], "offers": offers, "wants": wants})
 
     return total_supply, total_demand, agent_orders
 
