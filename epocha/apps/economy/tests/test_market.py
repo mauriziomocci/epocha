@@ -1,87 +1,253 @@
-"""Tests for Walrasian tatonnement market clearing.
+"""Tests for the per-good market clearing of one zone.
 
-Source: Walras (1874) for the mechanism. Scarf (1960) for the
-non-convergence caveat. Shoven & Whalley (1992) ch. 4 for applied
-CGE practice.
+Source: Walras (1874) for the clearing condition D(p) = S; Brent (1973)
+for the root finder.
 """
 
 import pytest
 
 from epocha.apps.economy import market
 from epocha.apps.economy.market import (
+    ClearingBranch,
+    clearing_prices,
     collect_supply_and_demand,
     execute_trades,
-    tatonnement_prices,
 )
 
 
-class TestTatonnementPrices:
-    def test_excess_demand_raises_price(self):
-        prices = {"subsistence": 3.0}
-        supply = {"subsistence": 100.0}
-        demand = {"subsistence": 150.0}
-        new_prices, converged = tatonnement_prices(prices, supply, demand)
-        assert new_prices["subsistence"] > 3.0
+def _agent(agent_id, holdings, cash=0.0, good="subsistence"):
+    return {
+        "agent_id": agent_id,
+        "holdings": {good: holdings} if holdings else {},
+        "cash_amount": cash,
+        "is_hoarding": False,
+    }
+
+
+def _buyers(count, *, holdings, cash, good="subsistence", first_id=1):
+    return [_agent(first_id + i, holdings, cash, good) for i in range(count)]
+
+
+def _seller(supply, *, good="subsistence", reserve=1.0, agent_id=10_000):
+    """An agent whose offer of ``good`` is ``supply`` (holding = reserve + supply)."""
+    return _agent(agent_id, reserve + supply, 0.0, good)
+
+
+ESSENTIAL = [{"code": "subsistence", "is_essential": True, "price_elasticity": 0.3}]
+LUXURY = [{"code": "luxury", "is_essential": False, "price_elasticity": 1.0}]
+
+
+class TestClearingDirection:
+    """Principles of the old tatonnement tests, on the clearing function:
+    the price moves toward the excess and stays positive."""
+
+    def test_shortage_raises_price_above_base(self):
+        inventories = _buyers(10, holdings=0.0, cash=100.0) + [_seller(4.0)]
+        prices, _ = clearing_prices(
+            inventories, ESSENTIAL, {"subsistence": 3.0}, {"subsistence": 3.0}
+        )
+        assert prices["subsistence"] > 3.0
 
     def test_excess_supply_lowers_price(self):
-        prices = {"subsistence": 3.0}
-        supply = {"subsistence": 150.0}
-        demand = {"subsistence": 100.0}
-        new_prices, converged = tatonnement_prices(prices, supply, demand)
-        assert new_prices["subsistence"] < 3.0
+        inventories = _buyers(2, holdings=0.0, cash=100.0) + [_seller(50.0)]
+        prices, _ = clearing_prices(
+            inventories, ESSENTIAL, {"subsistence": 3.0}, {"subsistence": 3.0}
+        )
+        assert 0.0 < prices["subsistence"] < 3.0
 
-    def test_balanced_market_converges(self):
-        prices = {"subsistence": 3.0}
-        supply = {"subsistence": 100.0}
-        demand = {"subsistence": 100.0}
-        new_prices, converged = tatonnement_prices(prices, supply, demand)
-        assert converged is True
-        assert abs(new_prices["subsistence"] - 3.0) < 0.01
+    def test_interior_price_clears_the_market(self):
+        inventories = _buyers(10, holdings=0.0, cash=100.0) + [_seller(4.0)]
+        base = {"subsistence": 3.0}
+        prices, branches = clearing_prices(inventories, ESSENTIAL, base, base)
+        assert branches["subsistence"] == ClearingBranch.INTERIOR_ROOT
+        supply, demand, _ = collect_supply_and_demand(inventories, ESSENTIAL, prices, base)
+        assert demand["subsistence"] == pytest.approx(supply["subsistence"], rel=1e-6)
 
-    def test_multiple_goods(self):
-        prices = {"subsistence": 3.0, "luxury": 50.0}
-        supply = {"subsistence": 100.0, "luxury": 10.0}
-        demand = {"subsistence": 120.0, "luxury": 5.0}
-        new_prices, converged = tatonnement_prices(prices, supply, demand)
-        assert new_prices["subsistence"] > 3.0  # excess demand
-        assert new_prices["luxury"] < 50.0  # excess supply
+    def test_each_good_moves_toward_its_own_excess(self):
+        buyers = [
+            {
+                "agent_id": i,
+                "holdings": {},
+                "cash_amount": 100.0,
+                "is_hoarding": False,
+            }
+            for i in range(10)
+        ]
+        seller = {
+            "agent_id": 10_000,
+            "holdings": {"subsistence": 5.0, "luxury": 500.0},
+            "cash_amount": 0.0,
+            "is_hoarding": False,
+        }
+        start = {"subsistence": 3.0, "luxury": 50.0}
+        prices, _ = clearing_prices(buyers + [seller], ESSENTIAL + LUXURY, start, start)
+        assert prices["subsistence"] > 3.0  # shortage of the essential good
+        assert prices["luxury"] < 50.0  # luxury supply far above the budgets
 
-    def test_zero_supply_uses_epsilon_floor(self):
-        prices = {"subsistence": 3.0}
-        supply = {"subsistence": 0.0}
-        demand = {"subsistence": 50.0}
-        new_prices, converged = tatonnement_prices(prices, supply, demand)
-        # Price should rise significantly but not to infinity
-        assert new_prices["subsistence"] > 3.0
-        assert new_prices["subsistence"] < 10000.0
+    def test_zero_supply_keeps_the_previous_price(self):
+        """Replaces the epsilon-floor test: no supply, no market, price unchanged."""
+        inventories = _buyers(10, holdings=0.0, cash=100.0)
+        prices, branches = clearing_prices(
+            inventories, ESSENTIAL, {"subsistence": 3.0}, {"subsistence": 3.0}
+        )
+        assert prices["subsistence"] == 3.0
+        assert branches["subsistence"] == ClearingBranch.NO_SUPPLY
 
-    def test_prices_never_negative(self):
-        prices = {"subsistence": 0.1}
-        supply = {"subsistence": 1000.0}
-        demand = {"subsistence": 1.0}
-        new_prices, _ = tatonnement_prices(prices, supply, demand)
-        assert new_prices["subsistence"] > 0.0
+    def test_prices_never_negative_in_a_flooded_market(self):
+        inventories = [_agent(1, 0.0, 10.0), _seller(1000.0)]
+        prices, _ = clearing_prices(
+            inventories, ESSENTIAL, {"subsistence": 0.1}, {"subsistence": 0.1}
+        )
+        assert prices["subsistence"] > 0.0
 
-    def test_zero_supply_price_ceiling_uses_base_prices_anchor(self):
-        """MKT-6: the zero-supply branch must anchor MAX_PRICE_RATIO to the
-        same reference as the main branch (base_prices when supplied), not
-        to this tick's already-inflated starting price.
+    def test_no_supply_price_is_not_bumped_from_an_inflated_start(self):
+        """Old MKT-6 case: previous 150, base 1, no supply, demand 50: price stays 150.
 
-        current_prices is deliberately set high (150.0) to simulate a prior
-        tick's inflated price, while base_prices (the template's calibrated
-        reference) is low (1.0). Anchoring to base_prices caps the single
-        1.1x bump at base_prices*MAX_PRICE_RATIO = 100.0. Anchoring to
-        initial_prices (the pre-fix behavior) would allow up to
-        150.0*MAX_PRICE_RATIO = 15000.0, so the bumped price 165.0 would
-        pass through uncapped -- the two anchors are only distinguishable
-        because the ceiling actually binds in this scenario.
+        The ceiling anchoring of the old zero-supply bump is tested in
+        ``test_ceiling_anchored_to_base_price_not_previous``.
         """
-        prices = {"rare": 150.0}
-        base_prices = {"rare": 1.0}
-        supply = {"rare": 0.0}
-        demand = {"rare": 50.0}
-        new_prices, _ = tatonnement_prices(prices, supply, demand, base_prices=base_prices)
-        assert abs(new_prices["rare"] - 100.0) < 0.01
+        inventories = _buyers(50, holdings=0.0, cash=100.0)
+        prices, branches = clearing_prices(
+            inventories, ESSENTIAL, {"subsistence": 150.0}, {"subsistence": 1.0}
+        )
+        assert prices["subsistence"] == 150.0
+        assert branches["subsistence"] == ClearingBranch.NO_SUPPLY
+
+
+class TestClearingPrices:
+    """Per-good clearing price: the root of D(p) = S (spec FR-008, FR-009).
+
+    Source: Walras (1874) for the clearing condition; Brent (1973) for the
+    root finder. Branches: no supply, free good, ceiling, interior root.
+    """
+
+    def _clear(self, inventories, goods, prices, base_prices):
+        return clearing_prices(inventories, goods, prices, base_prices)
+
+    def test_essential_shortage_clears_at_cash_over_supply(self):
+        """SC-004: 10 buyers (gap 1, cash 6), supply 4, base 3: price 60 / 4 = 15."""
+        inventories = _buyers(10, holdings=0.0, cash=6.0) + [_seller(4.0)]
+        prices, branches = self._clear(
+            inventories, ESSENTIAL, {"subsistence": 3.0}, {"subsistence": 3.0}
+        )
+        assert prices["subsistence"] == pytest.approx(15.0, rel=1e-6)
+        assert branches["subsistence"] == ClearingBranch.INTERIOR_ROOT
+
+    @pytest.mark.parametrize(
+        ("supply", "expected_price", "expected_branch"),
+        [
+            (0.99, 0.99 ** (-1 / 0.3), ClearingBranch.INTERIOR_ROOT),
+            (0.26, 0.26 ** (-1 / 0.3), ClearingBranch.INTERIOR_ROOT),
+            (0.2, 100.0, ClearingBranch.CEILING),
+        ],
+    )
+    def test_mild_shortage_with_rich_buyers(self, supply, expected_price, expected_branch):
+        """SC-015 (a)-(c): 10 buyers, gap 0.1, cash 100, base 1, eps 0.3."""
+        inventories = _buyers(10, holdings=0.9, cash=100.0) + [_seller(supply)]
+        prices, branches = self._clear(
+            inventories, ESSENTIAL, {"subsistence": 1.0}, {"subsistence": 1.0}
+        )
+        assert prices["subsistence"] == pytest.approx(expected_price, rel=1e-8)
+        assert branches["subsistence"] == expected_branch
+
+    def test_supply_equal_to_the_sum_of_gaps_is_free_good(self):
+        """SC-015 (d): 8 buyers with gap 0.125 (exact in binary), supply 1.0."""
+        inventories = _buyers(8, holdings=0.875, cash=100.0) + [_seller(1.0)]
+        prices, branches = self._clear(
+            inventories, ESSENTIAL, {"subsistence": 1.0}, {"subsistence": 1.0}
+        )
+        assert prices["subsistence"] == market.MIN_PRICE
+        assert branches["subsistence"] == ClearingBranch.FREE_GOOD
+
+    @pytest.mark.parametrize("with_buyers", [True, False], ids=["demand", "no-demand"])
+    def test_no_supply_keeps_previous_price(self, with_buyers):
+        """SC-003 (a): supply 0, with or without demand: price unchanged, no trade."""
+        inventories = _buyers(10, holdings=0.0, cash=100.0) if with_buyers else []
+        previous = {"subsistence": 3.0}
+        prices, branches = self._clear(inventories, ESSENTIAL, previous, {"subsistence": 3.0})
+        assert prices["subsistence"] == 3.0
+        assert branches["subsistence"] == ClearingBranch.NO_SUPPLY
+        supply, demand, orders = collect_supply_and_demand(
+            inventories, ESSENTIAL, prices, {"subsistence": 3.0}
+        )
+        assert execute_trades(orders, prices, supply, demand) == []
+
+    def test_flat_essential_demand_equal_to_supply_is_free_good(self):
+        """SC-003: gaps 0.5 and 0.25, supply 0.75, a zero-cash buyer with gap 0.5."""
+        inventories = [
+            _agent(1, 0.5, 100.0),
+            _agent(2, 0.75, 100.0),
+            _agent(3, 0.5, 0.0),
+            _seller(0.75),
+        ]
+        prices, branches = self._clear(
+            inventories, ESSENTIAL, {"subsistence": 1.0}, {"subsistence": 1.0}
+        )
+        assert prices["subsistence"] == market.MIN_PRICE
+        assert branches["subsistence"] == ClearingBranch.FREE_GOOD
+
+    def test_ceiling_anchored_to_base_price_not_previous(self):
+        """MKT-6 rule, moved: previous 150, base 1, deep shortage: ceiling 100, not 15000."""
+        inventories = _buyers(10, holdings=0.0, cash=1e6) + [_seller(0.1)]
+        prices, branches = self._clear(
+            inventories, ESSENTIAL, {"subsistence": 150.0}, {"subsistence": 1.0}
+        )
+        assert prices["subsistence"] == pytest.approx(100.0, abs=1e-9)
+        assert branches["subsistence"] == ClearingBranch.CEILING
+
+    def _demand_at(self, inventories, goods, price, base_prices):
+        _, demand, _ = collect_supply_and_demand(inventories, goods, {"luxury": price}, base_prices)
+        return demand.get("luxury", 0.0)
+
+    def test_non_essential_closed_form(self):
+        """SC-002: 1,000 buyers with budgets 10..19, supply 50: price sum(b) / S."""
+        inventories = [_agent(i, 0.0, 100.0 + (i % 10) * 10.0, "luxury") for i in range(1000)]
+        inventories.append(_seller(50.0, good="luxury", reserve=0.0))
+        base = {"luxury": 100.0}
+        prices, _ = self._clear(inventories, LUXURY, {"luxury": 100.0}, base)
+        expected = sum(10.0 + (i % 10) for i in range(1000)) / 50.0
+        assert prices["luxury"] == pytest.approx(expected, rel=1e-6)
+        assert abs(self._demand_at(inventories, LUXURY, prices["luxury"], base) - 50.0) <= 50e-6
+
+    def test_non_essential_with_capped_buyers(self):
+        """SC-002, second fixture: 100 buyers capped at 5 units at the root."""
+        inventories = [_agent(i, 0.0, 100.0 + (i % 10) * 10.0, "luxury") for i in range(900)]
+        inventories += [_agent(900 + i, 0.0, 10_000.0, "luxury") for i in range(100)]
+        inventories.append(_seller(700.0, good="luxury", reserve=0.0))
+        base = {"luxury": 100.0}
+        prices, _ = self._clear(inventories, LUXURY, {"luxury": 100.0}, base)
+        assert abs(self._demand_at(inventories, LUXURY, prices["luxury"], base) - 700.0) <= 700e-6
+
+    def test_flat_non_essential_stretch_is_deterministic(self):
+        """Two capped buyers (10 units up to p = 100) and supply 10: a flat stretch of roots."""
+        inventories = [
+            _agent(1, 0.0, 5_000.0, "luxury"),
+            _agent(2, 0.0, 5_000.0, "luxury"),
+            _agent(3, 0.0, 5.0, "luxury"),
+            _seller(10.0, good="luxury", reserve=0.0),
+        ]
+        base = {"luxury": 100.0}
+        first, _ = self._clear(inventories, LUXURY, {"luxury": 100.0}, base)
+        second, _ = self._clear(inventories, LUXURY, {"luxury": 100.0}, base)
+        assert first == second
+        assert abs(self._demand_at(inventories, LUXURY, first["luxury"], base) - 10.0) <= 10e-6
+
+    def test_discontinuous_demand_tolerance(self):
+        """One agent crosses the 0.01-unit threshold at the root: gap bounded by the jump."""
+        inventories = [
+            _agent(1, 0.0, 5.0, "luxury"),
+            _seller(0.005, good="luxury", reserve=0.0),
+        ]
+        base = {"luxury": 100.0}
+        prices, _ = self._clear(inventories, LUXURY, {"luxury": 100.0}, base)
+        residual = abs(self._demand_at(inventories, LUXURY, prices["luxury"], base) - 0.005)
+        assert residual <= 0.01 + 1e-6 * 0.005
+
+    def test_negative_elasticity_raises_through_clearing(self):
+        goods = [{"code": "subsistence", "is_essential": True, "price_elasticity": -0.1}]
+        inventories = _buyers(2, holdings=0.0, cash=10.0) + [_seller(1.0)]
+        with pytest.raises(ValueError, match="subsistence"):
+            self._clear(inventories, goods, {"subsistence": 1.0}, {"subsistence": 1.0})
 
 
 class TestExecuteTrades:

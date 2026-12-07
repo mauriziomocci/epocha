@@ -14,6 +14,7 @@ from django.test.utils import CaptureQueriesContext
 import epocha.apps.economy.engine as engine_module
 from epocha.apps.agents.models import Agent
 from epocha.apps.economy.engine import process_economy_tick_new
+from epocha.apps.economy.market import ClearingBranch
 from epocha.apps.economy.models import (
     AgentInventory,
     Currency,
@@ -716,41 +717,133 @@ class TestSettlementAffordability:
         simulation,
         setup_economy,
     ):
-        # A near-broke buyer with an essential-good gap: their demand
-        # (1 unit of subsistence, not sized by cash) settles at an
-        # equilibrium price several times their cash on hand.
+        # SC-005: the buyer's food want is bounded by its whole cash c (the
+        # essential demand is cash-bounded), and its discretionary luxury
+        # want by 0.1 c. Each want is bounded on its own, so together they
+        # cost more than c: the settlement guard must scale the trades down
+        # so that cash never goes negative.
         merchant = setup_economy["merchant"]
+        farmer = setup_economy["farmer"]
+        cash = 2.0
         merchant_inv = merchant.inventory
         merchant_inv.holdings = {}
-        merchant_inv.cash = {"LVR": 0.5}
+        merchant_inv.cash = {"LVR": cash}
         merchant_inv.save(update_fields=["holdings", "cash"])
+        farmer_inv = farmer.inventory
+        farmer_inv.holdings = {"subsistence": 5.0, "luxury": 3.0}
+        farmer_inv.save(update_fields=["holdings"])
 
-        initial_cash = 0.5
-
-        # Pin the equilibrium price above the buyer's cash so the test
-        # exercises the settlement guard deterministically instead of
-        # depending on tatonnement dynamics (with the fixture's excess
-        # supply the price would fall below the buyer's cash and never
-        # trigger the overspend).
-        with patch(
-            "epocha.apps.economy.engine.tatonnement_prices",
-            return_value=({"subsistence": 5.0, "luxury": 50.0}, True),
-        ):
+        # Pin the clearing prices so the test exercises the settlement guard
+        # deterministically: food at 5.0 makes the food want cash-bound
+        # (0.4 units, cost c), luxury at 5.0 adds a 0.04-unit want (cost 0.1 c).
+        pinned = (
+            {"subsistence": 5.0, "luxury": 5.0},
+            {"subsistence": ClearingBranch.INTERIOR_ROOT, "luxury": ClearingBranch.INTERIOR_ROOT},
+        )
+        with patch("epocha.apps.economy.engine.clearing_prices", return_value=pinned):
             process_economy_tick_new(simulation, tick=1)
 
-        trade_spend = sum(
-            entry.total_amount
-            for entry in EconomicLedger.objects.filter(
-                simulation=simulation,
-                tick=1,
-                transaction_type="trade",
-                from_agent=merchant,
-            )
+        trades = EconomicLedger.objects.filter(
+            simulation=simulation,
+            tick=1,
+            transaction_type="trade",
+            from_agent=merchant,
         )
-        assert trade_spend <= initial_cash + 1e-9
-
+        assert sum(entry.total_amount for entry in trades) <= cash + 1e-9
+        assert trades.filter(good_category=setup_economy["subsistence"]).exists()
         merchant_inv.refresh_from_db()
         assert merchant_inv.cash.get("LVR", 0.0) >= -1e-9
+
+
+@pytest.mark.django_db
+class TestClearingAtSettlement:
+    """Step 2 clears each good where demand re-evaluated at the clearing
+    price meets supply (spec FR-010, FR-011, US3-4)."""
+
+    def test_discretionary_spend_bounded_when_clearing_price_jumps(
+        self,
+        simulation,
+        setup_economy,
+    ):
+        # SC-005: the start-of-tick luxury price is far below what the
+        # market clears at. Orders sized at the start price would claim the
+        # 5-unit cap and settle at the jumped price, spending up to the
+        # whole cash; orders re-collected at the clearing price spend at
+        # most the discretionary share of the cash.
+        # Two buyers with different budgets (farmer 5, merchant 20) and one
+        # seller of luxury: oversized orders would ration the short side
+        # equally and make the poorer buyer spend more than its share.
+        merchant_inv = setup_economy["merchant"].inventory
+        merchant_inv.holdings = {"subsistence": 2.0}
+        merchant_inv.save(update_fields=["holdings"])
+        trader = Agent.objects.create(
+            simulation=simulation,
+            name="Trader",
+            role="merchant",
+            personality={"openness": 0.5},
+            location=Point(50, 50),
+            zone=setup_economy["zone"],
+            health=1.0,
+            wealth=0.0,
+        )
+        AgentInventory.objects.create(
+            agent=trader, holdings={"subsistence": 2.0, "luxury": 1.0}, cash={"LVR": 0.0}
+        )
+        zone_economy = setup_economy["zone_economy"]
+        start_price = 0.2
+        zone_economy.market_prices = {"subsistence": 3.0, "luxury": start_price}
+        zone_economy.save(update_fields=["market_prices"])
+
+        with patch(
+            "epocha.apps.economy.engine.collect_supply_and_demand",
+            wraps=engine_module.collect_supply_and_demand,
+        ) as mock_collect:
+            process_economy_tick_new(simulation, tick=1)
+
+        zone_economy.refresh_from_db()
+        assert zone_economy.market_prices["luxury"] >= 20 * start_price, "precondition: price jumps"
+        settlement_cash = {e["agent_id"]: e["cash_amount"] for e in mock_collect.call_args.args[0]}
+        luxury = setup_economy["luxury"]
+        for agent_id, cash in settlement_cash.items():
+            spent = sum(
+                entry.total_amount
+                for entry in EconomicLedger.objects.filter(
+                    simulation=simulation,
+                    tick=1,
+                    transaction_type="trade",
+                    from_agent_id=agent_id,
+                    good_category=luxury,
+                )
+            )
+            assert spent <= 0.1 * cash + 1e-9
+
+    def test_clearing_branches_logged_at_debug(self, simulation, setup_economy, caplog):
+        # FR-011: a zone in excess supply of subsistence clears at the floor;
+        # the branch is a DEBUG record of the engine with zone and good, and
+        # the market module no longer warns about non-convergence.
+        farmer_inv = setup_economy["farmer"].inventory
+        farmer_inv.holdings = {"subsistence": 500.0}
+        farmer_inv.save(update_fields=["holdings"])
+
+        with caplog.at_level("DEBUG", logger="epocha.apps.economy"):
+            process_economy_tick_new(simulation, tick=1)
+
+        engine_records = [
+            r
+            for r in caplog.records
+            if r.name == "epocha.apps.economy.engine" and r.levelname == "DEBUG"
+        ]
+        assert any(
+            "Paris" in r.getMessage()
+            and "subsistence" in r.getMessage()
+            and "free_good" in r.getMessage()
+            for r in engine_records
+        )
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "epocha.apps.economy.market" and r.levelname == "WARNING"
+        ]
 
 
 @pytest.mark.django_db

@@ -3,7 +3,7 @@
 Executes the 9-step economic cycle each tick:
 0. Expectations update (Nerlove adaptive, personality-modulated)
 1. Production (CES per agent per zone)
-2. Market clearing (Walrasian tatonnement)
+2. Market clearing (per-good clearing price, orders re-collected at it)
 3. Credit market (loan servicing, maturity, defaults, cascade, banking)
 4. Rent (land factor share, emergent Ricardian)
 5. Wages (labor factor share)
@@ -66,9 +66,10 @@ from .distribution import compute_taxes, partition_output_value
 from .expectations import update_agent_expectations
 from .market import (
     SUBSISTENCE_NEED_PER_AGENT,
+    ClearingBranch,
+    clearing_prices,
     collect_supply_and_demand,
     execute_trades,
-    tatonnement_prices,
 )
 from .models import (
     AgentInventory,
@@ -119,6 +120,46 @@ def _get_hoarding_agent_ids(simulation, tick: int) -> set[int]:
         output_decision__contains='"hoard"',
     ).values_list("agent_id", flat=True)
     return set(hoarding_decisions)
+
+
+def _clear_zone_market(
+    agent_inventories: list[dict],
+    good_dicts: list[dict],
+    old_prices: dict[str, float],
+    base_prices: dict[str, float],
+    zone_name: str,
+    tick: int,
+) -> tuple[dict[str, float], dict[str, float], dict[str, float], list[dict]]:
+    """Clear every good of one zone and re-collect the orders at the clearing prices.
+
+    Each good is a separable partial equilibrium (``clearing_prices``).
+    Orders are then sized again at the clearing prices, with the same
+    anchors, so what the buyers ask for is what they are willing to pay at
+    the price the trades settle at (spec FR-010). Every branch other than
+    the interior root is a DEBUG record with zone, tick, good and branch
+    (FR-011): they are outcomes of the model (a free good, a shortage at the
+    ceiling, a market without supply), not warnings.
+
+    Returns:
+        (clearing prices, total supply, total demand, agent orders).
+    """
+    prices, branches = clearing_prices(
+        agent_inventories, good_dicts, old_prices, base_prices=base_prices
+    )
+    for good_code, branch in branches.items():
+        if branch is not ClearingBranch.INTERIOR_ROOT:
+            logger.debug(
+                "Clearing zone=%s tick=%d good=%s branch=%s price=%.6g",
+                zone_name,
+                tick,
+                good_code,
+                branch.value,
+                prices[good_code],
+            )
+    total_supply, total_demand, agent_orders = collect_supply_and_demand(
+        agent_inventories, good_dicts, prices, base_prices=base_prices
+    )
+    return prices, total_supply, total_demand, agent_orders
 
 
 def process_economy_tick_new(
@@ -327,7 +368,7 @@ def process_economy_tick_new(
                 }
             )
 
-        # === STEP 2: MARKET CLEARING (Walrasian tatonnement) ===
+        # === STEP 2: MARKET CLEARING (per good, see _clear_zone_market) ===
         agent_inventories = []
         for agent in agents:
             try:
@@ -362,18 +403,13 @@ def process_economy_tick_new(
         # reference for the MAX_PRICE_RATIO cap (preventing cross-tick drift)
         # and the anchor of the essential demand curve (FR-007).
         template_base_prices = {g.code: g.base_price for g in goods}
-        total_supply, total_demand, agent_orders = collect_supply_and_demand(
+        equilibrium_prices, total_supply, total_demand, agent_orders = _clear_zone_market(
             agent_inventories,
             good_dicts,
             old_prices,
-            base_prices=template_base_prices,
-        )
-
-        equilibrium_prices, converged = tatonnement_prices(
-            old_prices,
-            total_supply,
-            total_demand,
-            base_prices=template_base_prices,
+            template_base_prices,
+            zone.name,
+            tick,
         )
 
         # Execute trades at equilibrium prices
@@ -418,12 +454,11 @@ def process_economy_tick_new(
                 cost = trade["total"]
 
                 # MKT-7 settlement affordability guard (Round 2
-                # re-audit, run wf_da2305bc-4cd): wants are sized at
-                # pre-clearing prices (essential needs are not
-                # cash-sized at all), while trades settle at equilibrium
-                # prices, so a trade's cost can exceed the buyer's
-                # remaining cash. Scale the trade down to what the buyer
-                # can actually pay (the unsold quantity stays with the
+                # re-audit, run wf_da2305bc-4cd): each good's wants are
+                # bounded by the buyer's cash, but not their sum across
+                # goods, so a buyer's trades together can cost more than
+                # its cash. Scale the trade down to what the buyer can
+                # actually pay (the unsold quantity stays with the
                 # seller, conserving goods), so trading can never drive
                 # a buyer's cash negative.
                 cur_code = primary_currency.code

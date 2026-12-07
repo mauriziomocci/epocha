@@ -6,13 +6,17 @@ its default of 200. They are ceilings: a change that makes the economy step
 issue more queries than today fails.
 """
 
+from unittest import mock
+
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from epocha.apps.economy import market
 from epocha.apps.economy.engine import process_economy_tick_new
 from epocha.apps.economy.initialization import initialize_economy
 from epocha.apps.economy.tests.scenario_worlds import build_diagnosis_world, build_peasant_world
+from epocha.apps.economy.tests.test_market import ESSENTIAL, _buyers, _seller
 from epocha.apps.simulation.engine import run_economy
 
 SMALL_WORLD_FOUNDERS = 50
@@ -81,3 +85,29 @@ def test_run_economy_excess_is_at_most_two_and_size_independent():
 
     assert max(excess.values()) <= MAX_EXCESS_QUERIES
     assert excess[SMALL_WORLD_FOUNDERS] == excess[LARGE_WORLD_FOUNDERS]
+
+
+# Spec FR-008 / D-09: two evaluations for the branch checks plus at most
+# maxiter + 2 = 98 inside brentq.
+MAX_DEMAND_EVALUATIONS_PER_GOOD = 100
+
+
+@pytest.mark.parametrize(
+    ("buyers", "gap_held", "supply", "expected_max"),
+    [
+        (10, 0.9, 0.99, MAX_DEMAND_EVALUATIONS_PER_GOOD),
+        (10, 0.9, 0.26, MAX_DEMAND_EVALUATIONS_PER_GOOD),
+        (10, 0.9, 0.2, MAX_DEMAND_EVALUATIONS_PER_GOOD),
+        (8, 0.875, 1.0, MAX_DEMAND_EVALUATIONS_PER_GOOD),
+        (10, 0.9, 0.0, 0),
+    ],
+    ids=["interior-a", "interior-b", "ceiling", "free-good", "no-supply"],
+)
+def test_demand_evaluations_per_good_at_most_100(buyers, gap_held, supply, expected_max):
+    """SC-009: the clearing of one good evaluates D at most 100 times; none without supply."""
+    inventories = _buyers(buyers, holdings=gap_held, cash=100.0)
+    if supply:
+        inventories.append(_seller(supply))
+    with mock.patch.object(market, "_aggregate_demand", wraps=market._aggregate_demand) as spy:
+        market.clearing_prices(inventories, ESSENTIAL, {"subsistence": 1.0}, {"subsistence": 1.0})
+    assert spy.call_count <= expected_max
