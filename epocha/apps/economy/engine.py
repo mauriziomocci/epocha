@@ -755,7 +755,8 @@ def process_economy_tick_new(
 
             if gov is not None:
                 agent_incomes: dict[int, float] = {}
-                for agent_id in set(list(wages.keys()) + list(rents.keys())):
+                # sorted: ledger insertion order must not follow set order of ids (SC-010)
+                for agent_id in sorted(set(list(wages.keys()) + list(rents.keys()))):
                     income = wages.get(agent_id, 0.0) + rents.get(agent_id, 0.0)
                     if income > 0:
                         agent_incomes[agent_id] = income

@@ -36,7 +36,9 @@ def _zone_boundary(index: int) -> tuple[Polygon, Point]:
     return Polygon.from_bbox((x0, 0, x0 + 100, 100)), Point(x0 + 50, 50)
 
 
-def _create_world(*, tick_duration_hours: float, demography: bool, with_government: bool):
+def _create_world(
+    *, tick_duration_hours: float, demography: bool, with_government: bool, zone_count: int
+):
     """Simulation, world and zones, with no agents yet."""
     # A fresh owner per world: one test may build several worlds.
     suffix = uuid.uuid4().hex[:8]
@@ -55,7 +57,7 @@ def _create_world(*, tick_duration_hours: float, demography: bool, with_governme
     if with_government:
         Government.objects.create(simulation=simulation, government_type="monarchy")
     zones = []
-    for index in range(ZONE_COUNT):
+    for index in range(zone_count):
         boundary, center = _zone_boundary(index)
         zones.append(
             Zone.objects.create(
@@ -72,19 +74,19 @@ def _create_world(*, tick_duration_hours: float, demography: bool, with_governme
 def _founders(simulation, zones, roles: Sequence[str], count: int, birth_tick: int) -> list[Agent]:
     """`count` adult working-class agents, roles and zones split evenly.
 
-    Agent i sits in zone i % ZONE_COUNT and takes role (i // ZONE_COUNT) %
+    Agent i sits in zone i % len(zones) and takes role (i // len(zones)) %
     len(roles), so each role is spread over every zone.
     """
     return [
         Agent(
             simulation=simulation,
             name=f"Founder{i}",
-            role=roles[(i // ZONE_COUNT) % len(roles)],
+            role=roles[(i // len(zones)) % len(roles)],
             social_class="working",
             age=FOUNDER_AGE_YEARS,
             birth_tick=birth_tick,
-            zone=zones[i % ZONE_COUNT],
-            location=zones[i % ZONE_COUNT].center,
+            zone=zones[i % len(zones)],
+            location=zones[i % len(zones)].center,
             personality={},
         )
         for i in range(count)
@@ -98,8 +100,9 @@ def build_peasant_world(
     tick_duration_hours: float = 730,
     demography: bool = True,
     with_government: bool = True,
+    zone_count: int = ZONE_COUNT,
 ) -> Simulation:
-    """A simulation of adult working-class founders on two zones.
+    """A simulation of adult working-class founders on `zone_count` zones.
 
     Why `birth_tick` is negative: the founders must be adults at tick 1
     whatever the tick length, and a negative birth tick is the canonical
@@ -112,6 +115,7 @@ def build_peasant_world(
         tick_duration_hours=tick_duration_hours,
         demography=demography,
         with_government=with_government,
+        zone_count=zone_count,
     )
     adult_birth_tick = -int(FOUNDER_AGE_YEARS * HOURS_PER_YEAR / tick_duration_hours)
     Agent.objects.bulk_create(_founders(simulation, zones, roles, n_founders, adult_birth_tick))
