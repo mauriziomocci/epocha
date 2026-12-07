@@ -1,4 +1,4 @@
-STATO: BOZZA - round 6 corretto, in attesa del round 7
+STATO: BOZZA - round 7 corretto, in attesa del round 8
 
 # Feature Specification: difetti dell'economia emersi con le nascite
 
@@ -6,7 +6,7 @@ STATO: BOZZA - round 6 corretto, in attesa del round 7
 
 **Created**: 2026-12-07
 
-**Status**: Draft (fase 2). Disegno in tre passi in `design-three-steps.md`. Audit avversariale round 1-5: NOT CONVERGED; i rilievi di ogni round sono corretti nella sezione «Revisione dopo l'audit round N» corrispondente, con le decisioni della Trinità D-07-E-5 (domanda essenziale) e D-07-E-7 (offerta nulla). Il tetto di 4 round fissato da D-07-E-4 (punto 5) è esteso da D-07-E-6: oltre il tetto i round continuano fino a CONVERGED, per la regola d'oro del progetto (D-11). Il prossimo è il round 6, di verifica.
+**Status**: Draft (fase 2). Disegno in tre passi in `design-three-steps.md`. Audit avversariale round 1-7: NOT CONVERGED; i rilievi di ogni round sono corretti nella sezione «Revisione dopo l'audit round N» corrispondente, con le decisioni della Trinità D-07-E-5 (domanda essenziale) e D-07-E-7 (offerta nulla). Il tetto di 4 round fissato da D-07-E-4 (punto 5) è esteso da D-07-E-6: oltre il tetto i round continuano fino a CONVERGED, per la regola d'oro del progetto (D-11). Il round 7, verifica del delta del round 6, ha trovato risolti i quattro rilievi del round 6 e un solo residuo, questa riga di stato, corretta qui (sezione «Revisione dopo l'audit round 7»). Il prossimo è il round 8, di sola verifica: la spec non è dichiarata CONVERGED finché un round non lo scrive.
 
 **Input**: correggere i difetti dell'economia emersi quando le nascite sono cablate nel ciclo dei tick: il neonato che produce lusso, il ciclo dei prezzi a quantità fisse, l'avviso di non convergenza che cita una causa sbagliata.
 
@@ -456,4 +456,10 @@ Round 6: NOT CONVERGED, 1 INCORRECT, 2 INCONSISTENT, 1 MISSING; tutti i rilievi 
 - INCONSISTENT (lettere dei rami nei Limiti): (ramo b) e (ramo d).
 - MISSING (FR-015, Background di §4.8): aggiunte le righe 2283 / 2357.
 - INCONSISTENT (file cambiati a `cd1508a`): aggiunto `economy/tests/test_expectations.py` nel Contesto e nelle Assunzioni.
+
+## Revisione dopo l'audit round 7
+
+Round 7 (verifica del solo delta del round 6, copertura parziale per scelta; per il resto vale la copertura completa del round 6): NOT CONVERGED, 0 INCORRECT, 0 UNJUSTIFIED, 1 INCONSISTENT, 0 MISSING; quattro rilievi del round 6 su quattro risolti.
+
+- INCONSISTENT (riga Status ferma al round 5): riscritta con lo stato dei round 1-7 e il round 8 come prossimo.
 
