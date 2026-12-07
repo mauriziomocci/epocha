@@ -162,7 +162,7 @@ def _clear_zone_market(
     return prices, total_supply, total_demand, agent_orders
 
 
-def process_economy_tick_new(
+def process_economy_tick_new(  # taste-exempt: 819-line orchestrator, split tracked in build map
     simulation,
     tick: int,
     non_producing_agent_ids: frozenset[int] = frozenset(),
@@ -183,9 +183,11 @@ def process_economy_tick_new(
     passes the set in, because the economy does not know ages and must not
     import demography. An agent without an inventory row neither trades nor
     consumes in this layer (demography counts its subsistence), so these
-    agents get no output, inventory row or production ledger row from
-    production; only a child whose inventory row predates this rule keeps
-    trading.
+    agents get no output and no new inventory row from production. A
+    child that already has an inventory row (a founder generated under
+    ``CHILDHOOD_END_YEARS`` by ``initialize_economy``, which creates a row for
+    every alive agent, or a row created before this rule) keeps trading and
+    consuming.
     """
     currencies = list(Currency.objects.filter(simulation=simulation).order_by("id"))
     if not currencies:
