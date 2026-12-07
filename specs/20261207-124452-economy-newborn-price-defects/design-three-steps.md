@@ -1,8 +1,10 @@
-STATO: COMPLETO - fatto: riuso, proposta, autorevisione 1, autorevisione 2 e consolidamento, allineamento all'audit round 1 e al round 2 con la decisione D-07-E-5; prossimo: nessuno (il disegno consolidato e' in spec.md)
+STATO: COMPLETO - fatto: riuso, proposta, autorevisione 1, autorevisione 2 e consolidamento, allineamento all'audit round 1, al round 2 con la decisione D-07-E-5 e al round 5 con la decisione D-07-E-7; prossimo: nessuno (il disegno consolidato e' in spec.md)
 
 Nota dopo l'audit round 1 (NOT CONVERGED): dove questo documento e spec.md divergono vale spec.md, sezione "Revisione dopo l'audit round 1". Le frasi superate sono corrette qui sotto in linea.
 
 Nota dopo l'audit round 2 (NOT CONVERGED) e la decisione D-07-E-5 della Trinita': la domanda essenziale non e' piu' min(lacuna, contante / prezzo) ma min(lacuna · min(1, (p/p_base)^(−ε)), contante / p), con ε la `price_elasticity` del bene e p_base il suo prezzo base; `CHILDHOOD_END_YEARS` e' l'intero 10 del PD-02 del corso della vita, non 10.0; Samuelson (1941), Arrow e Hurwicz (1958), Arrow, Block e Hurwicz (1959) e Arrow e Debreu (1954) non sono piu' fonti (D-14 della spec): stabilita' a una dimensione e bene libero si reggono sulla regola di Walras; il ramo «prezzo del tick precedente» e' tolto. Dove questo documento e spec.md divergono vale spec.md, sezione "Revisione dopo l'audit round 2".
+
+Nota dopo l'audit round 5 (NOT CONVERGED) e la decisione D-07-E-7 della Trinita': con offerta sotto `EPSILON` il prezzo resta invariato, con o senza domanda; le frasi qui sotto che mandano al tetto un bene con offerta zero e domanda positiva «come oggi» (passo 3, «Il mercato essenziale» e «La radice per bene») sono superate, e non descrivevano nemmeno l'oggi, che con domanda positiva rialza il prezzo del 10% per iterazione (`market.py:134-137`), una sola volta quando gli altri beni convergono alla prima iterazione. I rami della spec sono ora (a) offerta nulla, (b) bene libero, (c) tetto, (d) radice interna. I numeri di riga di questo documento restano su `f8fe4d3`; quelli di spec.md si riferiscono a `cd1508a`, dove `economy/engine.py` ha le righe spostate di 2. Vale spec.md, sezione "Revisione dopo l'audit round 5".
 
 # Disegno in tre passi: difetti dell'economia emersi con le nascite
 
