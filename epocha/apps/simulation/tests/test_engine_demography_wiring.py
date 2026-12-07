@@ -313,10 +313,12 @@ def test_run_economy_passes_children_to_the_economy():
     """FR-004: `run_economy` hands the economy the ids of the agents under ten."""
     from unittest import mock
 
+    from epocha.apps.demography.orchestrator import child_agent_ids
     from epocha.apps.economy.engine import process_economy_tick_new
     from epocha.apps.simulation.engine import run_economy
 
     simulation, child = _newborn_world()
+    expected = frozenset(child_agent_ids(simulation, simulation.current_tick + 1))
 
     with mock.patch(
         "epocha.apps.economy.engine.process_economy_tick_new", wraps=process_economy_tick_new
@@ -325,7 +327,8 @@ def test_run_economy_passes_children_to_the_economy():
 
     passed = spy.call_args.kwargs["non_producing_agent_ids"]
     assert child.id in passed
-    assert passed == frozenset(passed)
+    assert isinstance(passed, frozenset)
+    assert passed == expected
 
 
 @pytest.mark.django_db

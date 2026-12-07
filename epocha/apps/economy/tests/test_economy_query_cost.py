@@ -12,6 +12,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from epocha.apps.demography.orchestrator import child_agent_ids
 from epocha.apps.economy import market
 from epocha.apps.economy.engine import process_economy_tick_new
 from epocha.apps.economy.initialization import initialize_economy
@@ -59,12 +60,13 @@ def baseline_batch_size(settings):
 
 @pytest.mark.django_db
 def test_tick_queries_do_not_exceed_baseline():
-    """SC-009(i): the step issues no more queries than before the fix."""
+    """SC-009(i): with the children's set already computed, no more queries than before."""
     simulation, _ = build_diagnosis_world()
+    children = frozenset(child_agent_ids(simulation, 1))
 
-    assert _count_queries(lambda: process_economy_tick_new(simulation, 1)) <= (
-        BASELINE_TICK_QUERIES_SC001
-    )
+    assert _count_queries(
+        lambda: process_economy_tick_new(simulation, 1, non_producing_agent_ids=children)
+    ) <= (BASELINE_TICK_QUERIES_SC001)
 
 
 @pytest.mark.django_db
@@ -111,3 +113,20 @@ def test_demand_evaluations_per_good_at_most_100(buyers, gap_held, supply, expec
     with mock.patch.object(market, "_aggregate_demand", wraps=market._aggregate_demand) as spy:
         market.clearing_prices(inventories, ESSENTIAL, {"subsistence": 1.0}, {"subsistence": 1.0})
     assert spy.call_count <= expected_max
+
+
+def test_clearing_iteration_cap_keeps_evaluations_within_the_bound():
+    """SC-009: the cap handed to Brent leaves room for the two branch checks.
+
+    The cases above converge in far fewer than 100 evaluations, so they
+    cannot see the cap; this one reads the `maxiter` actually passed to
+    `brentq`. Two evaluations for the branch checks plus `maxiter + 2` inside
+    Brent must stay within the bound.
+    """
+    inventories = _buyers(10, holdings=0.9, cash=100.0)
+    inventories.append(_seller(0.26))
+    with mock.patch.object(market, "brentq", wraps=market.brentq) as spy:
+        market.clearing_prices(inventories, ESSENTIAL, {"subsistence": 1.0}, {"subsistence": 1.0})
+
+    assert spy.call_count == 1
+    assert 2 + (spy.call_args.kwargs["maxiter"] + 2) <= MAX_DEMAND_EVALUATIONS_PER_GOOD

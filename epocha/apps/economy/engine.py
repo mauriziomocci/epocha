@@ -181,8 +181,11 @@ def process_economy_tick_new(
     tick. The simulation layer computes them (``child_agent_ids`` of the
     demography orchestrator, agents under ``CHILDHOOD_END_YEARS``) and
     passes the set in, because the economy does not know ages and must not
-    import demography. They still consume and hold cash; they get no
-    output, inventory row or production ledger row from production.
+    import demography. An agent without an inventory row neither trades nor
+    consumes in this layer (demography counts its subsistence), so these
+    agents get no output, inventory row or production ledger row from
+    production; only a child whose inventory row predates this rule keeps
+    trading.
     """
     currencies = list(Currency.objects.filter(simulation=simulation).order_by("id"))
     if not currencies:

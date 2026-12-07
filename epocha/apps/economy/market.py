@@ -2,7 +2,11 @@
 
 Each zone has a local market. Every good is cleared on its own: the price
 of a good is the root of D(p) = S, with D the aggregate demand re-evaluated
-at each candidate price and S the aggregate offer (Walras 1874).
+at each candidate price and S the aggregate offer (Walras 1874). The
+discretionary demand of a non-essential good is zero below a threshold
+(0.01 per agent), so D can be discontinuous and a root may not exist; the
+price then stops at the jump, with |D - S| at most that threshold per agent.
+``scipy.optimize.brentq`` documents a continuous f as its requirement.
 
 Why separable partial equilibria. Cash sits outside the goods markets: each
 agent brings to the market a nominal budget fixed before clearing, and no
@@ -25,7 +29,9 @@ condition is k < 2 / |z'(p*)|), which is why the old loop needed a step
 cap. The root is therefore found directly (``_clear_good``), without an
 adjustment rate, an iteration count or the risk of oscillating. Where the
 demand has a flat stretch at the level S every price of the stretch is a
-root; the lowest is taken (``MIN_PRICE``).
+root. For the essential good the lowest is taken (``MIN_PRICE``); for any
+other good the price is a deterministic point of the stretch, chosen by
+Brent's method.
 
 Why Scarf (1960) does not apply. His examples of global instability are
 general-equilibrium exchange economies with complementary goods, where the
