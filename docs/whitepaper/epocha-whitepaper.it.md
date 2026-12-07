@@ -4,7 +4,7 @@ authors: ["Maurizio Mocci"]
 affiliation: "Independent project"
 date: "2026-04-26"
 version: "0.1"
-frozen-at-commit: "b5be0e2b62aa1cc2119f3d66418461eb9e92ea66"
+frozen-at-commit: "a3d2a205d4c7355e99a268996a29507af07064e8"
 license: "Apache 2.0"
 ---
 
