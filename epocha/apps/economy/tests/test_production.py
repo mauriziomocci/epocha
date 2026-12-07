@@ -5,7 +5,12 @@ Arrow, Chenery, Minhas & Solow (1961). It generalizes Cobb-Douglas
 (sigma=1) and Leontief (sigma->0) as special cases.
 """
 
-from epocha.apps.economy.production import ces_production
+from types import SimpleNamespace
+
+import pytest
+
+from epocha.apps.economy.production import ces_production, compute_agent_output
+from epocha.apps.economy.template_loader import _ROLE_PRODUCTION, _ZONE_TYPE_RESOURCES
 
 
 class TestCESProduction:
@@ -228,3 +233,94 @@ class TestLeontiefSeamBound:
         assert general_branch >= leontief_branch
         # ...and bounded: below 1% relative at the current threshold.
         assert (general_branch - leontief_branch) / leontief_branch < 0.01
+
+
+_DEFAULT_SIGMA = 0.5
+_DEFAULT_SCALE = 2.0
+
+
+def _output(role, production_config, essential_good_codes):
+    """Call compute_agent_output with the pre_industrial tables and a stub zone."""
+    zone_economy = SimpleNamespace(production_config=production_config, natural_resources={})
+    return compute_agent_output(
+        agent_role=role,
+        zone_economy=zone_economy,
+        properties_in_zone=[],
+        role_production=_ROLE_PRODUCTION,
+        zone_type_resources=_ZONE_TYPE_RESOURCES,
+        zone_type="rural",
+        default_sigma=_DEFAULT_SIGMA,
+        default_scale=_DEFAULT_SCALE,
+        essential_good_codes=essential_good_codes,
+    )
+
+
+class TestUnmappedRoleFallback:
+    """An unmapped role produces the essential good, never the highest-scale good."""
+
+    def test_unmapped_role_produces_essential_good(self):
+        """US2-1: a villager produces subsistence with labor input 0.8."""
+        config = {"subsistence": {"scale": 2.0}, "luxury": {"scale": 9.0}}
+        good, quantity = _output("villager", config, {"subsistence"})
+        reference = _output("farmer", config, {"subsistence"})
+        assert good == "subsistence"
+        assert quantity > 0
+        # Farmer labor input is 1.2, villager 0.8: the villager yields less.
+        assert quantity < reference[1]
+
+    def test_fallback_ignores_key_order(self):
+        """SC-006-R: the good does not depend on the order of production_config keys."""
+        luxury_first = {"luxury": {"scale": 9.0}, "subsistence": {"scale": 2.0}}
+        subsistence_first = {"subsistence": {"scale": 2.0}, "luxury": {"scale": 9.0}}
+        good_a, quantity_a = _output("villager", luxury_first, {"subsistence"})
+        good_b, quantity_b = _output("villager", subsistence_first, {"subsistence"})
+        assert good_a == good_b == "subsistence"
+        assert quantity_a == pytest.approx(quantity_b, abs=1e-12)
+
+    def test_no_essential_goods_means_no_production(self):
+        """A template without an essential good yields nothing for an unmapped role."""
+        zone_economy = SimpleNamespace(
+            production_config={"luxury": {"scale": 9.0}}, natural_resources={}
+        )
+        result = compute_agent_output(
+            agent_role="villager",
+            zone_economy=zone_economy,
+            properties_in_zone=[],
+            role_production=_ROLE_PRODUCTION,
+            zone_type_resources=_ZONE_TYPE_RESOURCES,
+            zone_type="rural",
+            default_sigma=_DEFAULT_SIGMA,
+            default_scale=_DEFAULT_SCALE,
+            essential_good_codes=set(),
+        )
+        assert result == ("subsistence", 0.0)
+
+    def test_unmapped_role_with_empty_production_config_produces_essential_good_at_default_scale(
+        self,
+    ):
+        """R-10: an empty production_config no longer yields zero for an unmapped role.
+
+        The villager produces the essential good at default_scale with labor
+        0.8, exactly what a mapped role with skill_weight 0.8 produces.
+        """
+        zone_economy = SimpleNamespace(production_config={}, natural_resources={})
+        common = {
+            "zone_economy": zone_economy,
+            "properties_in_zone": [],
+            "zone_type_resources": _ZONE_TYPE_RESOURCES,
+            "zone_type": "rural",
+            "default_sigma": _DEFAULT_SIGMA,
+            "default_scale": _DEFAULT_SCALE,
+            "essential_good_codes": {"subsistence"},
+        }
+        good, quantity = compute_agent_output(
+            agent_role="villager", role_production=_ROLE_PRODUCTION, **common
+        )
+        _, mapped = compute_agent_output(
+            agent_role="farmer",
+            role_production={"farmer": {"good": "subsistence", "skill_weight": 0.8}},
+            **common,
+        )
+        assert good == "subsistence"
+        assert quantity > 0
+        assert quantity == pytest.approx(mapped, abs=1e-12)

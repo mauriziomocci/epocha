@@ -32,8 +32,8 @@ Bartlett-Allport-Postman rumor propagation (information flow, distortion,
 belief filter, affinity), the political-institutions cluster
 (government, government_types, institutions, stratification, election),
 movement, and factions —
-an audited economy base layer covering CES production, Walrasian
-tâtonnement clearing, a conserved factor-income partition, and the
+an audited economy base layer covering CES production, per-good
+market clearing, a conserved factor-income partition, and the
 Fisher conservation diagnostic,
 and one subsystem implemented in code but awaiting adversarial
 scientific audit (knowledge graph). Every formula, parameter, and algorithm in the audited
@@ -474,9 +474,9 @@ not Methods-grade.
 
 ## 3.3 Cross-module integration contracts (treasury, subsistence, outlook)
 
-Three explicit functions form the contract surface between demography and
-the economy/world subsystems. They were extracted from inline mutations and
-ad hoc lookups during Demography Plan 1 to make integration boundaries
+Four explicit functions form the contract surface between demography and
+the economy/world subsystems; the first three were extracted from inline mutations and
+ad hoc lookups during Demography Plan 1 and the fourth was added with the newborn price fix, to make integration boundaries
 testable in isolation and auditable as a single point of dependency
 between subsystems. Implicit globals were rejected because they hide the
 coupling and make the demography module impossible to test without booting
@@ -485,8 +485,9 @@ a full economy.
 | Contract | Signature | Semantics | Caller / Implementer |
 |----------|-----------|-----------|----------------------|
 | Treasury credit | `add_to_treasury(government, currency_code, amount)` in `epocha/apps/world/government.py` | Adds `amount` of `currency_code` to `government.government_treasury` (a JSON map from currency code to balance) and persists the row. | Called from `epocha/apps/economy/engine.py` (taxation), from `epocha/apps/economy/property_market.py` (sale proceeds of an ownerless government/public property), and from inheritance/estate-tax logic in the demography subsystem; implemented in `world/government.py`. |
-| Subsistence threshold | `compute_subsistence_threshold(simulation, zone)` in `epocha/apps/demography/context.py` | Returns the per-agent per-tick wealth flow needed to consume essential goods at the zone's current market prices, using `GoodCategory.is_essential` and the `SUBSISTENCE_NEED_PER_AGENT` constant from `economy/market.py`. | Called by `demography/fertility.py::becker_modulation`; implemented in `demography/context.py`. The two simulation-wide terms of the average -- banking confidence and government stability -- are loaded by `context.load_outlook_terms(simulation)` and may be passed in by a caller evaluating many agents in one tick; only agent mood is read per agent. The average is unchanged either way. |
+| Subsistence threshold | `compute_subsistence_threshold(simulation, zone)` in `epocha/apps/demography/context.py` | Returns the per-agent per-tick wealth flow needed to consume essential goods at the zone's current market prices, using `GoodCategory.is_essential` and the `SUBSISTENCE_NEED_PER_AGENT` constant from `economy/market.py`. In a zone in excess supply of every essential good the market clears each of them at `MIN_PRICE` (§4.8), and the threshold equals k times that floor, where k is the number of essential goods (one in every shipped template); the threshold sits at the same floor in a shortage whose buyers have no cash left, because their demand is zero at every price. | Called by `demography/fertility.py::becker_modulation`; implemented in `demography/context.py`. The two simulation-wide terms of the average -- banking confidence and government stability -- are loaded by `context.load_outlook_terms(simulation)` and may be passed in by a caller evaluating many agents in one tick; only agent mood is read per agent. The average is unchanged either way. |
 | Aggregate outlook | `compute_aggregate_outlook(agent, outlook_terms=None)` in `epocha/apps/demography/context.py` | Returns a scalar in `[-1, 1]` summarizing the agent's economic perception as the equally-weighted average of agent mood, banking confidence, and government stability, each rescaled from `[0, 1]` to `[-1, 1]`. Documented as a tunable design heuristic, not derived from Jones and Tertilt (2008). | Called by `demography/fertility.py::becker_modulation`; implemented in `demography/context.py`. |
+| Children who do not produce | `child_agent_ids(simulation, tick) -> set[int]` in `epocha/apps/demography/orchestrator.py` | Returns the ids of the living agents excluded by `at_least_adolescent_filter`, that is, under `CHILDHOOD_END_YEARS`. | Called by `simulation/engine.py` (`run_economy`); consumed by `economy/engine.py::process_economy_tick_new` as the ids that do not produce. |
 
 ## 3.4 RNG strategy and reproducibility
 
@@ -562,12 +563,13 @@ Cobb-Douglas log form near `σ = 1` and to a Leontief minimum near
 classical generalization introduced by Arrow et al. (1961), with the
 multi-factor extension following standard applied CGE practice
 (Shoven and Whalley 1992). `market.py` clears each zone-local market
-through Walrasian tâtonnement (Walras 1874): given supply, demand,
-and current prices, prices are nudged proportionally to excess demand
-until either the relative excess falls below a convergence threshold
-or a configurable iteration cap is reached. The cap is the explicit
-safety net for the well-known non-convergence regime with three or
-more goods (Scarf 1960). The remaining modules cover the rest of the
+one good at a time (Walras 1874): the price of a good is the root of
+`D(p) = S`, with the demand `D` re-evaluated at each candidate price and
+`S` the offer, found directly on `ln p` without an adjustment rate or a
+loop that runs until it converges (the root finder is bounded, see §4.8). The discretionary demand is zero below a threshold, so `D` can be discontinuous: the root may not exist, and then the price stops at the jump with a residual `|D - S|` of at most that threshold per agent. Cash sits outside the goods markets, so the zone market is
+a set of separable partial equilibria and the instability examples of
+Scarf (1960), which need cross-price effects between goods, do not arise;
+§4.8 gives the argument. The remaining modules cover the rest of the
 substrate: `monetary.py` keeps a velocity counter and a Fisher
 identity check used as a diagnostic rather than as a price rule;
 `distribution.py` derives rent in a simplified Ricardian fashion plus
@@ -689,6 +691,8 @@ declares `demography_enabled`; the era template's presence cannot serve as the
 predicate, since seven production sites already apply a default when the key
 is absent, so a simulation that declares nothing already behaves like one that
 declares the default.
+
+Before the economy step, the simulation layer asks `child_agent_ids` for the ids of the living agents under `CHILDHOOD_END_YEARS` (10 years, measured on the canonical age) and passes them to `process_economy_tick_new` in both paths, `run_economy` and `SimulationEngine.run_tick`; those agents are skipped by production. The economy never imports demography: the simulation layer is the only caller of both. The predicate applies whether or not the simulation opted into demography.
 
 Agents younger than the era template's `migration.adulthood_age`, measured on the canonical age derived from `birth_tick`, are excluded from the per-tick decision loop, both in the Celery chord and in the sequential engine path, so a newborn can never choose `move_to` and leave its household alone. The predicate is `minor_agent_ids` in `orchestrator.py`; it is empty, at no query cost, for simulations that have not opted into demography.
 
@@ -1235,13 +1239,13 @@ Finally, and as for every other subsystem of §4.1, this module is now invoked f
 
 > Status: implemented as of commit `1cdcfa4fe23138727c16a2e92234e4eb962d9ae7`, spec audit CONVERGED 2026-04-15.
 
-Chapter 4.2 documents the behavioral layer that sits on top of the economic substrate of §3.6. The substrate of §3.6 is the part of the model that does not depend on agent psychology: it owns the production technology, the monetary aggregates, the Walrasian clearing of single-tick markets, and the per-tick distribution of output into wages, rents, and taxes. Three families of behavior — backward-looking price expectations, intertemporal credit and bank-balance-sheet dynamics, and the Gordon-anchored property market — were specified in the 2026-04-15 economy-behavioral-integration design and audited to convergence under that document. Each family is implemented in a single Python module under `epocha/apps/economy/`: `expectations.py` for the Nerlove (1958) adaptive-expectations engine described in §4.2.1, `credit.py` and `banking.py` for the Diamond-Dybvig (1983) fractional-reserve credit-and-banking machinery described in §4.2.2, and `property_market.py` for the tick-`T+1`-settled Gordon-valuation property market described in §4.2.3. The three modules are wired into the canonical economic tick orchestrated by `epocha/apps/economy/engine.py:process_economy_tick_new()`, which is itself dispatched from the simulation tick loop in `epocha/apps/simulation/engine.py:394` whenever the simulation has the new economy data layer initialized; consequently, like the demography modules of §4.1.x since Plan 4 wired them, the behavioral economy described in this chapter is live in the per-tick pipeline as of the pinned commit, and the `Status` headers carried by §4.2.1–§4.2.3 record only the spec-audit convergence date rather than an integration-pending caveat.
+Chapter 4.2 documents the behavioral layer that sits on top of the economic substrate of §3.6. The substrate of §3.6 is the part of the model that does not depend on agent psychology: it owns the production technology, the monetary aggregates, the per-good clearing of single-tick markets, and the per-tick distribution of output into wages, rents, and taxes. Three families of behavior — backward-looking price expectations, intertemporal credit and bank-balance-sheet dynamics, and the Gordon-anchored property market — were specified in the 2026-04-15 economy-behavioral-integration design and audited to convergence under that document. Each family is implemented in a single Python module under `epocha/apps/economy/`: `expectations.py` for the Nerlove (1958) adaptive-expectations engine described in §4.2.1, `credit.py` and `banking.py` for the Diamond-Dybvig (1983) fractional-reserve credit-and-banking machinery described in §4.2.2, and `property_market.py` for the tick-`T+1`-settled Gordon-valuation property market described in §4.2.3. The three modules are wired into the canonical economic tick orchestrated by `epocha/apps/economy/engine.py:process_economy_tick_new()`, which is itself dispatched from the simulation tick loop in `epocha/apps/simulation/engine.py:394` whenever the simulation has the new economy data layer initialized; consequently, like the demography modules of §4.1.x since Plan 4 wired them, the behavioral economy described in this chapter is live in the per-tick pipeline as of the pinned commit, and the `Status` headers carried by §4.2.1–§4.2.3 record only the spec-audit convergence date rather than an integration-pending caveat.
 
 ### 4.2.1 Adaptive expectations (Cagan 1956)
 
 > Status: implemented as of commit `1cdcfa4fe23138727c16a2e92234e4eb962d9ae7`, spec audit CONVERGED 2026-04-15.
 
-**Background.** Adaptive expectations enter the Epocha tick pipeline because the LLM-driven decision layer needs a per-agent forecast of next-tick prices for each tradable good, and the family of forecasts the model requires must be expressible in three concrete properties: it must be local — each agent has its own forecast, persisted between ticks — so that personality and history can shift it; it must be defined under bounded rationality — agents do not know the true data-generating process — so that the forecast can be wrong in ways the model can study rather than imposing rational-expectations consistency by construction; and it must be computable in `O(n_agents · n_goods)` per tick without solving a fixed point, since the tick pipeline already carries the Walrasian tatonnement of §3.6 and a second nested optimization would dominate the cost. The canonical Muthian (1961) rational-expectations alternative was rejected on the second and third counts: it requires every agent to know the joint stochastic process of all prices and to internalize the model the modeler is using, which neither the LLM nor the personality-modulated decision pipeline of §3.2 can provide, and it would require a per-tick fixed-point solve over heterogeneous beliefs that is incompatible with the cost envelope. The adaptive-expectations family — first formalized by Cagan (1956) for hyperinflation forecasting and independently by Nerlove (1958) in the cobweb-model literature for agricultural supply — solves all three constraints with a single recursive update parameterized by an adaptation rate `λ ∈ (0, 1)`: forecasts are local because each agent carries its own state, bounded-rational because the update rule does not require knowing the true process, and `O(1)` per agent per good per tick because the recursion replaces optimization. The pinned implementation transcribes the Nerlove form of the recursion (the textbook expression that appears in cobweb-theorem derivations) and credits Nerlove (1958) in the module docstring of `epocha/apps/economy/expectations.py:1-23`; the Cagan (1956) lineage is acknowledged in §2.4 of this whitepaper and remains the older anchor for the inflation-forecasting interpretation of the same recursion. The two papers describe the same underlying update rule expressed in equivalent forms, and the choice of attribution at the code-comment level reflects the cobweb-style application (price-by-good forecasts) rather than a substantive disagreement with the Cagan formulation.
+**Background.** Adaptive expectations enter the Epocha tick pipeline because the LLM-driven decision layer needs a per-agent forecast of next-tick prices for each tradable good, and the family of forecasts the model requires must be expressible in three concrete properties: it must be local — each agent has its own forecast, persisted between ticks — so that personality and history can shift it; it must be defined under bounded rationality — agents do not know the true data-generating process — so that the forecast can be wrong in ways the model can study rather than imposing rational-expectations consistency by construction; and it must be computable in `O(n_agents · n_goods)` per tick without solving a fixed point, since the tick pipeline already carries the per-good clearing of §3.6 and a second nested optimization would dominate the cost. The canonical Muthian (1961) rational-expectations alternative was rejected on the second and third counts: it requires every agent to know the joint stochastic process of all prices and to internalize the model the modeler is using, which neither the LLM nor the personality-modulated decision pipeline of §3.2 can provide, and it would require a per-tick fixed-point solve over heterogeneous beliefs that is incompatible with the cost envelope. The adaptive-expectations family — first formalized by Cagan (1956) for hyperinflation forecasting and independently by Nerlove (1958) in the cobweb-model literature for agricultural supply — solves all three constraints with a single recursive update parameterized by an adaptation rate `λ ∈ (0, 1)`: forecasts are local because each agent carries its own state, bounded-rational because the update rule does not require knowing the true process, and `O(1)` per agent per good per tick because the recursion replaces optimization. The pinned implementation transcribes the Nerlove form of the recursion (the textbook expression that appears in cobweb-theorem derivations) and credits Nerlove (1958) in the module docstring of `epocha/apps/economy/expectations.py:1-23`; the Cagan (1956) lineage is acknowledged in §2.4 of this whitepaper and remains the older anchor for the inflation-forecasting interpretation of the same recursion. The two papers describe the same underlying update rule expressed in equivalent forms, and the choice of attribution at the code-comment level reflects the cobweb-style application (price-by-good forecasts) rather than a substantive disagreement with the Cagan formulation.
 
 **Model.** Each agent maintains, for each good category in the simulation, a row of the `AgentExpectation` model declared in `epocha/apps/economy/models.py:527-585` carrying an `expected_price`, a categorical `trend_direction ∈ {rising, falling, stable}`, a scalar `confidence ∈ [0, 1]`, and the per-agent `lambda_rate` actually used for the update at the previous tick (so the value is auditable rather than recomputed on demand). The recursion that updates `expected_price` between ticks is the canonical adaptive-expectations rule:
 
@@ -2280,11 +2284,11 @@ Equation (4.41) schism trigger: a candidate sub-clique (built greedily from a se
 
 ### Background
 
-The economy base layer is the substrate that turns agent activity into production, prices, money, and per-tick income flows; the behavioral integration of §4.2 (adaptive expectations, credit and banking, property market) consumes the prices, trades, and factor incomes this layer produces. Five modules make up the substrate. Production follows the Constant Elasticity of Substitution family of Arrow, Chenery, Minhas and Solow (1961), with the multi-factor extension of applied computable-general-equilibrium practice (Shoven and Whalley 1992). Market clearing is Walrasian tâtonnement (Walras 1874) under the explicit non-convergence caveat of Scarf (1960) for three or more goods. Income distribution implements the classical tripartite factor-income identity of Ricardo (1817) — the produce of a period is partitioned among land (rent), labour (wages), and capital (profit), never paid in full to each factor independently — restated in modern terms by the income approach to national accounts. The monetary module carries Fisher's (1911) equation of exchange as a conservation diagnostic, not as a price rule, and the mood coupling follows the income-satiation plateau of Kahneman and Deaton (2010). Initialization seeds the per-era balance sheet from the economy templates of §6.2. The layer went through twelve adversarial audit rounds (first audit 2026-07-15, convergence 2026-07-16) that rewrote the conservation core: the pre-audit implementation injected more than twice the produced value per tick as new cash, fabricated goods at settlement, and left the money aggregate disconnected from circulating cash.
+The economy base layer is the substrate that turns agent activity into production, prices, money, and per-tick income flows; the behavioral integration of §4.2 (adaptive expectations, credit and banking, property market) consumes the prices, trades, and factor incomes this layer produces. Five modules make up the substrate. Production follows the Constant Elasticity of Substitution family of Arrow, Chenery, Minhas and Solow (1961), with the multi-factor extension of applied computable-general-equilibrium practice (Shoven and Whalley 1992). Market clearing is per-good. Cash sits outside the goods markets and no demand depends on the price of another good, so a zone market is a set of separable partial equilibria, one per good, each with an excess demand that does not increase in its own price. It is not a Walrasian general equilibrium and Walras' law does not hold, because the value of the offers does not finance the demands of the same tick. The price of a good is the root of `D(p) = S` (Walras 1874), with the demand re-evaluated at each candidate price; the discretionary demand of a non-essential good is zero below a threshold, so `D` can be discontinuous, the root may not exist, and the price then stops at the jump with a residual `|D - S|` of at most that threshold per agent. For one good with `z(p) = D(p) − S` non-increasing and a root `p*` (`z > 0` below, `z < 0` above), `p*` is the only rest point of every process that follows the sign of Walras' adjustment rule. The continuous process `dp/dt = k·z(p)`, `k > 0`, converges: `L(p) = (p − p*)²` has `dL/dt = 2k·(p − p*)·z(p) < 0` for every `p ≠ p*`. The discrete process `p ← p + k·z(p)` converges only with a small enough step (near `p*` the condition is `k < 2/|z′(p*)|`), which is why the former iteration needed a per-step cap; the root is therefore computed directly, with no adjustment rate and no risk of oscillation; the root finder is bounded (Brent's method, at most 96 iterations, §4.8 parameters). Scarf (1960) found global instability in general-equilibrium exchange economies with complementary goods, where the demand for each good depends on the prices of the others; those cross effects do not exist in this demand by construction, so his examples do not apply, and the reference becomes relevant again only if a later work item introduces cross-price effects. When the offer exceeds the demand at every admitted price the rule lowers the price while there is a price to lower, and the good clears at the numerical floor `MIN_PRICE` (a free good). Income distribution implements the classical tripartite factor-income identity of Ricardo (1817) — the produce of a period is partitioned among land (rent), labour (wages), and capital (profit), never paid in full to each factor independently — restated in modern terms by the income approach to national accounts. The monetary module carries Fisher's (1911) equation of exchange as a conservation diagnostic, not as a price rule, and the mood coupling follows the income-satiation plateau of Kahneman and Deaton (2010). Initialization seeds the per-era balance sheet from the economy templates of §6.2. The layer went through twelve adversarial audit rounds (first audit 2026-07-15, convergence 2026-07-16) that rewrote the conservation core: the pre-audit implementation injected more than twice the produced value per tick as new cash, fabricated goods at settlement, and left the money aggregate disconnected from circulating cash.
 
 ### Model
 
-Each tick, every zone runs a nine-step cycle: expectations update (§4.2.1), CES production per agent, tâtonnement clearing of the zone market, the credit step (§4.2.2), the conserved factor-income partition (rent, wages, profit), flat income taxation into the treasury, essential consumption, the money-supply/wealth/mood pass, and deposit recalculation. Production converts each agent's role-specific factor inputs into a good quantity through the CES aggregator with per-good template parameters (scale `A`, elasticity of substitution `σ`, normalized factor weights `αᵢ`). The zone market collects supply (holdings above the subsistence reserve) and demand (subsistence gaps, plus a cash-budgeted discretionary demand for non-essential goods), adjusts prices proportionally to relative excess demand, and settles trades under short-side proportional rationing with an affordability guard, essential goods first, in a deterministic order. The zone output value `V` — production valued at the zone's own equilibrium prices — is then partitioned into factor incomes that sum to exactly `V` and credited as the tick's only money injection; taxation and all sales are pure transfers. The money aggregate `M` is recomputed every tick as the circulating cash of living agents, and the Fisher identity is evaluated as a diagnostic comparing the injected factor income against the nominal output value.
+Each tick, every zone runs a nine-step cycle: expectations update (§4.2.1), CES production per agent, per-good clearing of the zone market, the credit step (§4.2.2), the conserved factor-income partition (rent, wages, profit), flat income taxation into the treasury, essential consumption, the money-supply/wealth/mood pass, and deposit recalculation. Production excludes the agent ids passed in by the simulation layer, the agents under `CHILDHOOD_END_YEARS` = 10 years (a tunable heuristic, with Humphries 2010, on child labour in the British Industrial Revolution, as its reason); those agents get no output and no new inventory row from production; an agent without an inventory row neither trades nor consumes in this layer (demography counts its subsistence), whereas a child that already has a row (for example a founder generated under 10 years, since `initialize_economy` creates a row for every alive agent; a row created before the correction is another origin) keeps trading and consuming. Production converts each agent's role-specific factor inputs into a good quantity through the CES aggregator with per-good template parameters (scale `A`, elasticity of substitution `σ`, normalized factor weights `αᵢ`). The zone market collects supply (holdings above the subsistence reserve) and demand (for essential goods a price-elastic, cash-bounded demand, eq. 4.43a, plus a cash-budgeted discretionary demand for non-essential goods), clears each good at the price where the demand re-evaluated at that price meets the supply, sizes the orders again at the clearing prices, and settles trades under short-side proportional rationing with an affordability guard, essential goods first, in a deterministic order. The zone output value `V` — production valued at the zone's own equilibrium prices — is then partitioned into factor incomes that sum to exactly `V` and credited as the tick's only money injection; taxation and all sales are pure transfers. The money aggregate `M` is recomputed every tick as the circulating cash of living agents, and the Fisher identity is evaluated as a diagnostic comparing the injected factor income against the nominal output value.
 
 ### Equations
 
@@ -2294,11 +2298,17 @@ Equation (4.42) CES production function (Arrow et al. 1961), per agent and good,
 
 evaluated in log-form near the Cobb-Douglas singularity (`0.95 < σ < 1.05`, `Q = A · Πᵢ Xᵢ^αᵢ`) and by its Leontief limit below `σ = 0.05` (`Q = A · min(Xᵢ)`: the normalized distribution weights vanish in the power-mean limit, so the limit is the minimum of the inputs, not `min(αᵢXᵢ)`); the small positive numerical seam at the branch threshold is bounded below 1% relative and pinned by a regression test.
 
-Equation (4.43) tâtonnement price update (Walras 1874; Shoven and Whalley 1992), iterated to convergence or an iteration cap:
+Equation (4.43) per-good clearing condition (Walras 1874), solved in `x = ln p` with Brent's method (Brent 1973) as implemented by `scipy.optimize.brentq`:
 
-  P⁽ᵏ⁺¹⁾_g = P⁽ᵏ⁾_g · (1 + λ · (D_g − S_g) / max(S_g, ε))
+  D_g(p_g) = S_g,    with D_g(p_g) = Σᵢ d_i,g(p_g)
 
-with adjustment rate `λ = 0.03`, per-iteration change capped at ±50%, an absolute floor of `0.01`, and a ceiling of `100 ×` the template base price anchoring cross-tick drift; the iteration cap (100) is the explicit safety net for the Scarf (1960) non-convergence regime.
+where `S_g` is the aggregate offer (holdings above the subsistence reserve of each agent, perfectly inelastic and without reserve price) and `d_i,g` the single sizing rule of the market (`market._desired_quantity`). The branches, in order: (a) `S_g < 0.001`: no market, the price stays at the start-of-tick value and `D_g` is not evaluated; (b) `D_g(MIN_PRICE) ≤ S_g`: demand does not exceed the offer even at the floor, the good is free and clears at `MIN_PRICE = 0.01`; (c) `D_g(100 × p_base) ≥ S_g`: shortage even at the ceiling, the price is `100 ×` the template base price (a numerical guard, anchored to the base price and not to the previous price, so it cannot drift across ticks); (d) otherwise the interior root. In the interior branch `p* ≤ C_b/S` holds for every `ε`, with `C_b` the cash of the buyers with a gap, and for `ε > 0` also `p* ≤ p_base · (G/S)^(1/ε)`, with `G` the sum of the gaps, so `p* ≤ min(C_b/S, p_base·(G/S)^(1/ε))`; for `ε = 0` only the first bound holds.
+
+Equation (4.43a) essential demand of agent `i` for an essential good at price `p` (decision D-07-E-5):
+
+  d_i(p) = min( g_i · min(1, (p / p_base)^(−ε)), c_i / p )
+
+where `g_i` is the agent's gap under `SUBSISTENCE_NEED_PER_AGENT`, `c_i` its cash, `p_base` the good's template base price (the fallback is the start-of-tick price) and `ε` the good's `price_elasticity`. Demand is constant-elasticity above `p_base`, flat below it, never above the physical gap (the model has no stockpiling demand) and never above what the agent can pay. `ε = 0.3` for `subsistence` is a tunable heuristic: its source is not verified and carries no citation here. A negative `ε` raises `ValueError`, because demand would grow with price; so does a non-positive `p_base`, because the ratio `p / p_base` and the logarithm of the price ceiling are undefined (`market._resolve_anchors`, the message names the good). One helper (`market._desired_quantity`) sizes the orders and every other demand evaluation of the market; non-essential demand is unchanged.
 
 Equation (4.44) conserved factor-income partition (Ricardo 1817; income approach to national accounts), per zone and tick:
 
@@ -2320,8 +2330,10 @@ where the velocity passed to the check is the income velocity (factor income / M
 | CES default scale `A` | 2.0 | template calibration (5.0 documented as unphysical for 4-agent markets) | tunable |
 | CES factor baselines (capital, natural resources, knowledge) | 0.5 | design parameter | tunable |
 | Leontief / Cobb-Douglas branch thresholds | 0.05 / 0.95–1.05 | numerical-stability guards | tunable |
-| tâtonnement rate / iterations / convergence | 0.03 / 100 / 0.01 | applied CGE practice (Shoven and Whalley 1992) | tunable |
-| per-iteration change cap / price floor / price ceiling | ±50% / 0.01 / 100× base price | stability guards | tunable |
+| clearing root tolerance / iteration bound | 1e-9 on `ln p` / 96 | numerical guards of `scipy.optimize.brentq`; bound the demand evaluations per good at 100 | guard |
+| price floor / price ceiling | 0.01 / 100× base price | numerical guards; the ceiling binds only in a deep shortage (for the essential good only when `S/G ≤ 100^(−ε)`, with `G` the sum of the gaps) | guard |
+| minimum production age | 10 years | `CHILDHOOD_END_YEARS`, a tunable heuristic (reason: Humphries 2010) | tunable |
+| essential-good elasticity `ε` | 0.3 | read by the essential demand (4.43a); attribution to the literature not verified | tunable |
 | wage / rent / profit shares | 0.6 / 0.15 / 0.25 (residual) | Ricardo 1817 partition identity; values calibration budget | tunable |
 | discretionary spend fraction / per-good cap | 0.1 of cash / 5 units | demand heuristic (Deaton and Muellbauer 1980 is the full model it approximates) | tunable |
 | subsistence need per agent per tick | 1.0 | shared demography contract (§4.1) | tunable |
@@ -2332,8 +2344,8 @@ where the velocity passed to the check is the income velocity (factor income / M
 
 ### Algorithm
 
-1. `process_economy_tick_new(simulation, tick)` (`epocha/apps/economy/engine.py`) orchestrates the nine steps; every iteration order feeding order-sensitive state is pinned (id-ordered querysets, sorted goods, stable essential-first trade sort, RNG derived from the simulation seed and tick), so the economic step is deterministic given its inputs. Those inputs include agent decisions and the LLM-derived wealth and zone assignments they produce, which are not seed-reproducible (§3.4); two identically-seeded runs therefore do not reproduce bit-identical state — only bit-identical economic arithmetic over whatever inputs each run's LLM decisions generated.
-2. Per zone: `compute_agent_output` (equation 4.42) adds production to inventories and the ledger; `collect_supply_and_demand` + `tatonnement_prices` (4.43) clear the market; `execute_trades` rations the short side proportionally with running totals and the engine settles essential goods first under a buyer-cash affordability guard.
+1. `process_economy_tick_new(simulation, tick, non_producing_agent_ids)` (`epocha/apps/economy/engine.py`) orchestrates the nine steps; every iteration order feeding order-sensitive state is pinned (id-ordered querysets, sorted goods, stable essential-first trade sort, RNG derived from the simulation seed and tick), so the economic step is deterministic given its inputs. Those inputs include agent decisions and the LLM-derived wealth and zone assignments they produce, which are not seed-reproducible (§3.4); two identically-seeded runs therefore do not reproduce bit-identical state — only bit-identical economic arithmetic over whatever inputs each run's LLM decisions generated.
+2. Per zone: `compute_agent_output` (equation 4.42) adds production to inventories and the ledger; `clearing_prices` (4.43) clears each good of the zone (goods in sorted order, a DEBUG record for every branch other than the interior root) and `collect_supply_and_demand` re-collects the orders at the clearing prices with the same anchors; `execute_trades` rations the short side proportionally with running totals and the engine settles essential goods first under a buyer-cash affordability guard.
 3. `partition_output_value` (4.44) computes rent, wages, and profit summing to `V_z`; the engine credits payees resolved simulation-wide (living out-of-zone owners included, dead owners excluded) and ledgers each factor income; taxation debits earners and credits the treasury with the running total actually collected, only when a Government exists.
 4. Step 8 recomputes `M` from living agents' circulating cash, evaluates the Fisher diagnostic (4.45), updates wealth and the median-relative mood thresholds, and the banking layer recalculates deposits (§4.2.2).
 
@@ -2345,7 +2357,12 @@ where the velocity passed to the check is the income velocity (factor income / M
 - **Public and ownerless land income accrues to producers**: property not owned by a living agent is excluded from the partition and its land/capital share reaches the producing agents through the no-landlord fallback; routing it to the treasury would be a deliberate fiscal-policy change.
 - **Injection ≤ V under the wage cap**: the defense-in-depth wage sanity cap can clip the credited total strictly below `V`; the clipped remainder is deliberately not redistributed (never binding in the calibrated templates).
 - **Mood step functions**: the poverty penalty is flat (not scaled by depth) and the per-tick boost doubles exactly at the satiation threshold before decaying — a disclosed piecewise simplification of the Kahneman-Deaton plateau.
+- **Unmapped-role fallback**: a role absent from the template's role-to-good table produces the essential good of the template (the alphabetically first one; none if the template has no essential good, in which case the agent produces nothing) with a labor input of 0.8, a tunable design value without a calibration source. The choice no longer depends on the key order of the zone's `production_config`. Consequence (pinned by `test_unmapped_role_with_empty_production_config_produces_essential_good_at_default_scale`): an unmapped role in a zone whose `production_config` is empty now produces the essential good at the template's `default_scale`, exactly as a mapped role with the same labor input would, where it produced nothing before. Whether an agent is old enough to produce is decided by the caller, not by this rule.
 - **Demand heuristic**: discretionary demand allocates a fixed cash fraction across non-essential goods by inverse-elasticity weights — a budget-constrained heuristic approximating a proper demand system (Deaton and Muellbauer 1980); agents do not demand goods they are themselves offering (wash-trade exclusion).
+- **Per-good decomposition, common budget ignored**: each good is cleared on its own, so an agent's essential want (up to its whole cash) and its discretionary want (up to 10% of cash) are sized independently; the settlement affordability guard scales the trades down when together they exceed the cash, essential goods first. With one essential good the combined want reaches `1.1 · c`; with `k` essential goods, `k · c + 0.1 · c`.
+- **Free good at the floor**: in excess supply the essential good has no internal price; it clears at `MIN_PRICE`, a numerical guard and not a model value, because the demand is flat at the gap below `p_base` and the model has no stock or perishing. Consumers of the subsistence threshold (§3.3) read that floor. The same branch fires in a shortage whose buyers have no cash left: their demand is zero at every admitted price, so the food price also sits at the floor during a famine of that kind.
+- **Unchanged price with null supply**: with an offer below `0.001` the price stays at the previous tick's value, with or without demand, so the price series does not signal a total shortage (the signal stays in the unmet demand); the production retained as reserve is valued at that unchanged price. A price reached at the ceiling in one tick therefore persists into a later tick with null supply, and the output retained then is valued at the ceiling without an exchange; the bound `Q · 100 · p_base` per tick still holds.
+- **Money created in shortage**: `V` is valued at the clearing prices, so a shortage of the essential good creates at most `Q · min(C_b/S, p_base·(G/S)^(1/ε))` per tick (`Q` the quantity produced), and at the ceiling `Q · 100 · p_base`; removing that money would change the valuation of `V`, a ratified decision outside the scope of this layer.
 - **Single-currency market**: demand sizing and settlement operate on the primary currency only; multi-currency trading is not modeled.
 - **M scope**: measured money covers living agents' cash only — the government treasury, dead agents' cash, and banking-system interest sit outside circulation by design, and banking-type loan issuance/repayment is disclosed Diamond-Dybvig-style inside money (§4.2.2).
 
@@ -2451,7 +2468,7 @@ Table 6.1 — Index of inline parameter tables by audited module.
 | Migration (Harris-Todaro context + Mincer household coordination + forced flight) | Table 4.12 (per-era `flight_trigger_ticks` and `adulthood_age`, plus the module constants for both trailing windows, the three memory weights, and the mass-flight threshold) |
 | Adaptive expectations (Cagan 1956) | Table 4.7 (parameters seeded by `_behavioral_config()`, identical across all four economy templates pending Plan 4 calibration) |
 | Credit and banking (Diamond-Dybvig + fractional reserve) | Tables 4.8 (per-era credit and banking parameters) and 4.9 (parameters uniform across all four templates pending Plan 4) |
-| Economy base layer (CES production, tâtonnement, factor-income partition, Fisher diagnostic) | Inline parameter table in §4.8 (CES defaults and branch thresholds, tâtonnement rate/caps, wage/rent/profit shares, demand heuristic, wage sanity cap, mood thresholds, diagnostic thresholds) |
+| Economy base layer (CES production, per-good clearing, factor-income partition, Fisher diagnostic) | Inline parameter table in §4.8 (CES defaults and branch thresholds, clearing guards (root tolerance, iteration bound, price floor and ceiling), minimum production age, wage/rent/profit shares, demand heuristic, wage sanity cap, mood thresholds, diagnostic thresholds) |
 | Property market | No standalone table — parameters inherit from the credit configuration of §4.2.2 (loan-to-value, base interest rate as the discount rate `r`) and from the expectations configuration of §4.2.1 (the `trend_threshold = 0.05` for asking-price classification). Two property-market-specific design parameters are coded outside the templates and documented inline in §4.2.3: the listing-expiration window of `10` ticks (`property_market.py:235`) and the Gordon-valuation guard band that floors the denominator at `0.01` and clips the resulting valuation to `[0.1 · property.value, 10 · property.value]` (`property_market.py:121-128`). |
 
 The `sci_fi.json` template is documented in its own source file as speculative and carries no empirical calibration target across any of the audited modules.
@@ -2494,7 +2511,7 @@ Table 7.1 — Target datasets for the audited modules.
 | Fertility (Hadwiger ASFR fit) | Reconstructed parish-records ASFR profiles for pre-industrial England | Wrigley and Schofield (1981) | ISBN 978-0-521-35688-6 | Inversion of `H`, `R`, `T` against an observed ASFR; per-era calibration of Table 4.3 |
 | Crisis mortality (excess-deaths benchmark) | Irish Famine 1845-1851 county-level death series | Mokyr (1985) | ISBN 978-0-04-941011-7 | Reproduction of the order of magnitude of an excess-mortality shock as a benchmark for the Heligman-Pollard "external_cause" component triggered by famine, war, or epidemic events |
 | Couple formation (European marriage pattern) | Singulate Mean Age at Marriage (SMAM) and never-married fraction series for early-modern Western Europe | Hajnal (1965) | https://doi.org/10.4324/9781315127019 | Validation of the Gale-Shapley + Goode 1963 implementation of §4.1.3 against the empirical marriage-pattern signature |
-| Economy (base layer, §4.8) | None as of the pinned commit | n/a | n/a | Calibration deferred to Plan 4: candidate targets are long-run CES elasticity estimates for the production function, historical price-dispersion series for the tâtonnement regime, and national-accounts factor-share series (labour ~0.55-0.65 in modern economies) against the 0.6/0.15/0.25 partition defaults |
+| Economy (base layer, §4.8) | None as of the pinned commit | n/a | n/a | Calibration deferred to Plan 4: candidate targets are long-run CES elasticity estimates for the production function, historical price-dispersion series for the per-good clearing regime, and national-accounts factor-share series (labour ~0.55-0.65 in modern economies) against the 0.6/0.15/0.25 partition defaults |
 | Economy (behavioral integration) | None as of the pinned commit | n/a | n/a | Calibration deferred to Plan 4: Cagan (1956) λ profiles will be sought against post-WWII inflationary episodes; Diamond-Dybvig (1983) bank-run thresholds will be sought against Reinhart and Rogoff (2009) banking-crisis catalogues; the property-market Gordon-Shiller comparison will be sought against Shiller's long-horizon housing series |
 
 ## 7.2 Comparison metrics
@@ -2885,6 +2902,65 @@ the correction are not comparable.
   §3.2 rather than by the property market itself; this subsection treats
   the asking price as exogenous.
 
+**Economy, base layer (§4.8).**
+- In permanent excess supply of food, the price of the essential good is the
+  guard `MIN_PRICE`, not a value of the model, and the consumers of the
+  subsistence threshold read it. At the edge of the free good, when the offer
+  equals the sum of the gaps within one unit in the last place, the price
+  jumps between `MIN_PRICE` and about `p_base`: with ten gaps of 0.7 written as
+  `1.0 − 0.3` and `p_base = 3` the sum is 7.000000000000001 against an offer of
+  7.0 and the price comes out at 2.9999999994 instead of 0.01.
+- The essential good has an internal price only in shortage. With no stock and
+  no perishing model, the price jumps from about `p_base` to `MIN_PRICE` when
+  the aggregate offer exceeds the aggregate gap and no cash constraint binds.
+- In a food shortage whose buyers have spent their cash, demand is zero at
+  every admitted price and the good clears at `MIN_PRICE` as a free good: the
+  price and the subsistence threshold read by demography sit at the floor
+  during that famine (observed in the SC-014 test world and recorded in the
+  feature plan; no test asserts the branch).
+- Money is created in shortage: `V` is valued at the clearing prices, so the
+  essential good creates at most `Q · min(C_b/S, p_base·(G/S)^(1/ε))` per tick,
+  that is at most `1.0341 · Q · p_base` for `S/G = 0.99` and `10.08 · Q · p_base`
+  for `S/G = 0.5`; at the ceiling, possible for the essential good only with
+  `S/G ≤ 0.2512`, it is `Q · 100 · p_base`.
+- With an offer below `0.001` the price stays at the previous tick's value, so
+  the price series (adaptive expectations of §4.2.1, subsistence threshold of
+  §3.3) does not show a total shortage; the signal stays in the unmet demand.
+  A price reached at the ceiling persists into a later tick with null supply,
+  where the output retained is valued at it without an exchange.
+- The offer is perfectly inelastic and has no reserve price.
+- `ε = 0.3` for the essential good is the template value, attributed in the
+  code to a literature source that was not verified against its text: a
+  tunable heuristic until verified.
+- Each good is cleared on its own budget: an essential want (up to the whole
+  cash) and a discretionary want (up to 10%) are sized independently, and the
+  affordability guard settles the cases where together they exceed the cash,
+  essential goods first.
+- For agents with a null `birth_tick` the production age rule reads the `age`
+  column, which does not advance without demography; a world generated with
+  demography off has every `birth_tick` null, and an agent generated under
+  10 years never produces. The limit closes only with demography on.
+- Until the life-course merge two age rules with different thresholds and
+  purposes coexist: `minor_agent_ids` (below `adulthood_age`, decision cycle,
+  floating point) and `at_least_adolescent_filter` (below 10 years, production,
+  integer limit).
+- Between 10 years and adulthood a `child` produces the essential good with
+  `skill_weight` 0.8, in every era.
+- The two diagnosis symptoms of 2026-11-26 (the jump of `M` and the fall of the median cash) are not reproduced in red by the scenario test: on the unmodified code its checks on them were already green. The branch side was measured at diagnosis scale (2,000 farmers, 4 and 40 newborns at tick 1, monthly ticks, ticks 1-6): the money supply moves by 0.08% per tick (34,936 to 35,069 with 4 newborns, 35,287 to 35,419 with 40) and the median founder cash rises from 17.17 to 17.24 (17.82 to 17.89 with 40). The base side is the 2026-11-26 diagnosis measurement (money supply 35,105 to 74,066, median cash 17.2 to 0.043) on an earlier commit, not re-measured here.
+- Children under 10 years without an inventory row do not consume from the point
+  of view of the economy; their subsistence is counted by demography at household
+  level. A child that already has a row (a founder generated under 10 years via
+  `initialize_economy`, or a row created before the correction) keeps trading and
+  consuming.
+- The price is the root of `D(p) = S` only where `D` is continuous: the
+  discretionary demand of a non-essential good is zero below a threshold, so the
+  root may not exist and the price then stops at the jump, with `|D - S|` at
+  most that threshold per agent.
+- The legacy path `world/economy.py` is outside this layer.
+- Behaviour in diversified worlds is not measured: the acceptance
+  measurements cover the diagnosis world, a world of unmapped roles only and a
+  controlled shortage.
+
 **Designed subsystems pending audit (§8).** One module still awaits its
 adversarial audit: the Knowledge Graph. Five clusters from the original
 2026-04-12 batch have converged and been promoted — reputation on round 2
@@ -2934,7 +3010,7 @@ Diamond-Dybvig credit and banking, and a Gordon-anchored property market
 (§4.2), an LLM-driven agent decision pipeline that consumes the
 substrate's per-tick state and writes back into the persistence layer
 (§3.2), an audited economy base layer covering CES production,
-tâtonnement clearing, the conserved factor-income partition, and the
+per-good market clearing, the conserved factor-income partition, and the
 Fisher conservation diagnostic (§4.8), and one
 implemented-but-pre-audit subsystem (§8): the Knowledge Graph. The runtime infrastructure
 covers a tick engine with self-enqueuing Celery loop, a per-phase seeded
@@ -3061,6 +3137,9 @@ work item.
   XVe-XVIIIe siècle*. Three volumes. Armand Colin, Paris. English
   translation (1981–1984), *Civilization and Capitalism, 15th–18th
   Century*, by Siân Reynolds. University of California Press, Berkeley.
+- Brent, R. P. (1973). *Algorithms for Minimization without Derivatives*.
+  Prentice-Hall, Englewood Cliffs, NJ (chapters 3-4; the reference given by
+  the documentation of `scipy.optimize.brentq`).
 - Brown, R., and Kulik, J. (1977). Flashbulb memories. *Cognition*, 5(1),
   73–99. https://doi.org/10.1016/0010-0277(77)90018-X
 - Bueno de Mesquita, B., Smith, A., Siverson, R. M., and Morrow, J. D.
@@ -3230,6 +3309,8 @@ work item.
 - Human Mortality Database (HMD) (2024). University of California,
   Berkeley (USA) and Max Planck Institute for Demographic Research
   (Germany). https://www.mortality.org
+- Humphries, J. (2010). *Childhood and Child Labour in the British
+  Industrial Revolution*. Cambridge University Press, Cambridge.
 - Iannaccone, L. R. (1992). Sacrifice and stigma: reducing free-riding
   in cults, communes, and other collectives. *Journal of Political
   Economy*, 100(2), 271-291. https://doi.org/10.1086/261818

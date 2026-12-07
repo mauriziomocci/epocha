@@ -3,7 +3,7 @@
 Executes the 9-step economic cycle each tick:
 0. Expectations update (Nerlove adaptive, personality-modulated)
 1. Production (CES per agent per zone)
-2. Market clearing (Walrasian tatonnement)
+2. Market clearing (per-good clearing price, orders re-collected at it)
 3. Credit market (loan servicing, maturity, defaults, cascade, banking)
 4. Rent (land factor share, emergent Ricardian)
 5. Wages (labor factor share)
@@ -66,9 +66,10 @@ from .distribution import compute_taxes, partition_output_value
 from .expectations import update_agent_expectations
 from .market import (
     SUBSISTENCE_NEED_PER_AGENT,
+    ClearingBranch,
+    clearing_prices,
     collect_supply_and_demand,
     execute_trades,
-    tatonnement_prices,
 )
 from .models import (
     AgentInventory,
@@ -121,7 +122,51 @@ def _get_hoarding_agent_ids(simulation, tick: int) -> set[int]:
     return set(hoarding_decisions)
 
 
-def process_economy_tick_new(simulation, tick: int) -> None:
+def _clear_zone_market(
+    agent_inventories: list[dict],
+    good_dicts: list[dict],
+    old_prices: dict[str, float],
+    base_prices: dict[str, float],
+    zone_name: str,
+    tick: int,
+) -> tuple[dict[str, float], dict[str, float], dict[str, float], list[dict]]:
+    """Clear every good of one zone and re-collect the orders at the clearing prices.
+
+    Each good is a separable partial equilibrium (``clearing_prices``).
+    Orders are then sized again at the clearing prices, with the same
+    anchors, so what the buyers ask for is what they are willing to pay at
+    the price the trades settle at (spec FR-010). Every branch other than
+    the interior root is a DEBUG record with zone, tick, good and branch
+    (FR-011): they are outcomes of the model (a free good, a shortage at the
+    ceiling, a market without supply), not warnings.
+
+    Returns:
+        (clearing prices, total supply, total demand, agent orders).
+    """
+    prices, branches = clearing_prices(
+        agent_inventories, good_dicts, old_prices, base_prices=base_prices
+    )
+    for good_code, branch in branches.items():
+        if branch is not ClearingBranch.INTERIOR_ROOT:
+            logger.debug(
+                "Clearing zone=%s tick=%d good=%s branch=%s price=%.6g",
+                zone_name,
+                tick,
+                good_code,
+                branch.value,
+                prices[good_code],
+            )
+    total_supply, total_demand, agent_orders = collect_supply_and_demand(
+        agent_inventories, good_dicts, prices, base_prices=base_prices
+    )
+    return prices, total_supply, total_demand, agent_orders
+
+
+def process_economy_tick_new(  # taste-exempt: long tick orchestrator, split tracked in build map
+    simulation,
+    tick: int,
+    non_producing_agent_ids: frozenset[int] = frozenset(),
+) -> None:
     """Execute one full economic tick for a simulation.
 
     This is the main entry point called by the simulation engine.
@@ -131,6 +176,18 @@ def process_economy_tick_new(simulation, tick: int) -> None:
     Requires: Currency, GoodCategory, ZoneEconomy, and AgentInventory
     records to exist for the simulation. If no currencies exist, the
     tick is silently skipped (economy not yet initialized).
+
+    ``non_producing_agent_ids`` are the agents that do not produce this
+    tick. The simulation layer computes them (``child_agent_ids`` of the
+    demography orchestrator, agents under ``CHILDHOOD_END_YEARS``) and
+    passes the set in, because the economy does not know ages and must not
+    import demography. An agent without an inventory row neither trades nor
+    consumes in this layer (demography counts its subsistence), so these
+    agents get no output and no new inventory row from production. A
+    child that already has an inventory row (for example a founder generated
+    under ``CHILDHOOD_END_YEARS`` by ``initialize_economy``, which creates a
+    row for every alive agent; a row created before this rule is another
+    origin) keeps trading and consuming.
     """
     currencies = list(Currency.objects.filter(simulation=simulation).order_by("id"))
     if not currencies:
@@ -256,6 +313,8 @@ def process_economy_tick_new(simulation, tick: int) -> None:
         agent_outputs: list[dict] = []
 
         for agent in agents:
+            if agent.id in non_producing_agent_ids:
+                continue
             good_code, quantity = compute_agent_output(
                 agent_role=agent.role,
                 zone_economy=ze,
@@ -265,6 +324,7 @@ def process_economy_tick_new(simulation, tick: int) -> None:
                 zone_type=zone.zone_type,
                 default_sigma=default_sigma,
                 default_scale=default_scale,
+                essential_good_codes=essential_good_codes,
             )
 
             if quantity > 0:
@@ -313,7 +373,7 @@ def process_economy_tick_new(simulation, tick: int) -> None:
                 }
             )
 
-        # === STEP 2: MARKET CLEARING (Walrasian tatonnement) ===
+        # === STEP 2: MARKET CLEARING (per good, see _clear_zone_market) ===
         agent_inventories = []
         for agent in agents:
             try:
@@ -344,20 +404,17 @@ def process_economy_tick_new(simulation, tick: int) -> None:
             }
             for g in goods
         ]
-        total_supply, total_demand, agent_orders = collect_supply_and_demand(
+        # base_prices from template (GoodCategory.base_price): the absolute
+        # reference for the MAX_PRICE_RATIO cap (preventing cross-tick drift)
+        # and the anchor of the essential demand curve (FR-007).
+        template_base_prices = {g.code: g.base_price for g in goods}
+        equilibrium_prices, total_supply, total_demand, agent_orders = _clear_zone_market(
             agent_inventories,
             good_dicts,
             old_prices,
-        )
-
-        # base_prices from template (GoodCategory.base_price) used as absolute
-        # reference for MAX_PRICE_RATIO cap, preventing cross-tick drift.
-        template_base_prices = {g.code: g.base_price for g in goods}
-        equilibrium_prices, converged = tatonnement_prices(
-            old_prices,
-            total_supply,
-            total_demand,
-            base_prices=template_base_prices,
+            template_base_prices,
+            zone.name,
+            tick,
         )
 
         # Execute trades at equilibrium prices
@@ -402,12 +459,11 @@ def process_economy_tick_new(simulation, tick: int) -> None:
                 cost = trade["total"]
 
                 # MKT-7 settlement affordability guard (Round 2
-                # re-audit, run wf_da2305bc-4cd): wants are sized at
-                # pre-clearing prices (essential needs are not
-                # cash-sized at all), while trades settle at equilibrium
-                # prices, so a trade's cost can exceed the buyer's
-                # remaining cash. Scale the trade down to what the buyer
-                # can actually pay (the unsold quantity stays with the
+                # re-audit, run wf_da2305bc-4cd): each good's wants are
+                # bounded by the buyer's cash, but not their sum across
+                # goods, so a buyer's trades together can cost more than
+                # its cash. Scale the trade down to what the buyer can
+                # actually pay (the unsold quantity stays with the
                 # seller, conserving goods), so trading can never drive
                 # a buyer's cash negative.
                 cur_code = primary_currency.code
@@ -704,7 +760,8 @@ def process_economy_tick_new(simulation, tick: int) -> None:
 
             if gov is not None:
                 agent_incomes: dict[int, float] = {}
-                for agent_id in set(list(wages.keys()) + list(rents.keys())):
+                # sorted: ledger insertion order must not follow set order of ids (SC-010)
+                for agent_id in sorted(set(list(wages.keys()) + list(rents.keys()))):
                     income = wages.get(agent_id, 0.0) + rents.get(agent_id, 0.0)
                     if income > 0:
                         agent_incomes[agent_id] = income

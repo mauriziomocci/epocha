@@ -268,3 +268,95 @@ def test_without_demography_every_living_agent_still_decides(monkeypatch):
     header_ids = _header_agent_ids(monkeypatch, sim)
 
     assert header_ids == {young.id, adult.id}
+
+
+# --- Children do not produce (price-defects spec FR-003, FR-004, SC-001b) ---
+
+
+def _production_rows(simulation, agent):
+    from epocha.apps.economy.models import EconomicLedger
+
+    return EconomicLedger.objects.filter(
+        simulation=simulation, transaction_type="production", to_agent=agent
+    )
+
+
+def _newborn_world():
+    from epocha.apps.economy.initialization import initialize_economy
+    from epocha.apps.economy.tests.scenario_worlds import add_children, build_peasant_world
+
+    simulation = build_peasant_world(n_founders=4, roles=["farmer"])
+    initialize_economy(simulation, "pre_industrial")
+    (child,) = add_children(simulation, 1, birth_tick=1)
+    return simulation, child
+
+
+@pytest.mark.django_db
+def test_run_tick_child_produces_nothing(monkeypatch):
+    """SC-001b: the synchronous tick path applies the same age rule."""
+    from epocha.apps.simulation.engine import SimulationEngine
+
+    monkeypatch.setattr(
+        "epocha.apps.simulation.engine.process_agent_decision", lambda *a, **k: {"action": "rest"}
+    )
+    simulation, child = _newborn_world()
+    adult = Agent.objects.filter(simulation=simulation).exclude(id=child.id).first()
+
+    SimulationEngine(simulation).run_tick()
+
+    assert not _production_rows(simulation, child).exists()
+    assert _production_rows(simulation, adult).exists(), "precondition: adults do produce"
+
+
+@pytest.mark.django_db
+def test_run_economy_passes_children_to_the_economy():
+    """FR-004: `run_economy` hands the economy the ids of the agents under ten."""
+    from unittest import mock
+
+    from epocha.apps.demography.orchestrator import child_agent_ids
+    from epocha.apps.economy.engine import process_economy_tick_new
+    from epocha.apps.simulation.engine import run_economy
+
+    simulation, child = _newborn_world()
+    expected = frozenset(child_agent_ids(simulation, simulation.current_tick + 1))
+
+    with mock.patch(
+        "epocha.apps.economy.engine.process_economy_tick_new", wraps=process_economy_tick_new
+    ) as spy:
+        run_economy(simulation)
+
+    passed = spy.call_args.kwargs["non_producing_agent_ids"]
+    assert child.id in passed
+    assert isinstance(passed, frozenset)
+    assert passed == expected
+
+
+@pytest.mark.django_db
+def test_age_rule_applies_without_demography():
+    """US1 scenario 3: the age rule needs no demography block, only `age`."""
+    from epocha.apps.economy.initialization import initialize_economy
+    from epocha.apps.economy.tests.scenario_worlds import build_peasant_world
+    from epocha.apps.simulation.engine import run_economy
+
+    simulation = build_peasant_world(n_founders=0, roles=["farmer"], demography=False)
+    zone = Zone.objects.filter(world__simulation=simulation).order_by("id").first()
+    initialize_economy(simulation, "pre_industrial")
+    nine, ten = (
+        Agent.objects.create(
+            simulation=simulation,
+            name=f"Aged{age}",
+            role="farmer",
+            social_class="working",
+            age=age,
+            birth_tick=None,
+            zone=zone,
+            location=zone.center,
+            personality={},
+        )
+        for age in (9, 10)
+    )
+
+    run_economy(simulation)
+
+    assert not _production_rows(simulation, nine).exists()
+    assert _production_rows(simulation, ten).exists()

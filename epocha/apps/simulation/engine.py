@@ -35,7 +35,7 @@ from epocha.apps.agents.relationships import (
     evolve_relationships,
     update_relationship_from_interaction,
 )
-from epocha.apps.demography.orchestrator import minor_agent_ids
+from epocha.apps.demography.orchestrator import child_agent_ids, minor_agent_ids
 from epocha.apps.simulation.snapshot import capture_and_detect
 from epocha.apps.world.economy import process_economy_tick
 from epocha.apps.world.government import process_political_cycle
@@ -405,7 +405,11 @@ def run_economy(simulation) -> None:
         from epocha.apps.economy.engine import process_economy_tick_new
         from epocha.apps.economy.political_feedback import apply_economic_feedback
 
-        process_economy_tick_new(simulation, tick)
+        # Economy does not know ages and must not import demography: the
+        # simulation layer computes who is too young to produce and passes it in.
+        process_economy_tick_new(
+            simulation, tick, non_producing_agent_ids=frozenset(child_agent_ids(simulation, tick))
+        )
         apply_economic_feedback(simulation, tick)
     else:
         world = simulation.world
@@ -490,17 +494,8 @@ class SimulationEngine:
 
         logger.info("Simulation %d: running tick %d", self.simulation.id, tick)
 
-        # 1. Economy -- use new engine if economy data exists, else legacy
-        from epocha.apps.economy.models import Currency
-
-        if Currency.objects.filter(simulation=self.simulation).exists():
-            from epocha.apps.economy.engine import process_economy_tick_new
-            from epocha.apps.economy.political_feedback import apply_economic_feedback
-
-            process_economy_tick_new(self.simulation, tick)
-            apply_economic_feedback(self.simulation, tick)
-        else:
-            process_economy_tick(world, tick)
+        # 1. Economy (one path with the Celery loop, so children are excluded in both)
+        run_economy(self.simulation)
 
         # 2. Agent decisions (sequential fallback)
         # Minors are not called to the decision loop (see run_simulation_loop).

@@ -75,7 +75,8 @@ def test_subsistence_threshold_positive_with_essentials(sim_with_zone):
     from epocha.apps.economy.market import SUBSISTENCE_NEED_PER_AGENT
 
     sim, zone, _ = sim_with_zone
-    # price_elasticity=0.3 for essential food goods (Andreyeva et al. 2010)
+    # price_elasticity=0.3 for essential food goods (Andreyeva et al. 2010;
+    # attribution not verified, the value is a tunable heuristic)
     good = GoodCategory.objects.create(
         simulation=sim,
         code="FOOD",

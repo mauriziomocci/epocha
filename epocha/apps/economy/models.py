@@ -68,7 +68,8 @@ class GoodCategory(models.Model):
     Essential goods (food) typically 0.2-0.5; luxury goods 1.5-2.5.
 
     Source for empirical values: Houthakker & Taylor (1970), updated
-    by Andreyeva et al. (2010).
+    by Andreyeva et al. (2010). Both attributions are not verified; the
+    template values are tunable heuristics (spec FR-013).
     """
 
     simulation = models.ForeignKey(
