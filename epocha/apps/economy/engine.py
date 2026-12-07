@@ -121,7 +121,11 @@ def _get_hoarding_agent_ids(simulation, tick: int) -> set[int]:
     return set(hoarding_decisions)
 
 
-def process_economy_tick_new(simulation, tick: int) -> None:
+def process_economy_tick_new(
+    simulation,
+    tick: int,
+    non_producing_agent_ids: frozenset[int] = frozenset(),
+) -> None:
     """Execute one full economic tick for a simulation.
 
     This is the main entry point called by the simulation engine.
@@ -131,6 +135,13 @@ def process_economy_tick_new(simulation, tick: int) -> None:
     Requires: Currency, GoodCategory, ZoneEconomy, and AgentInventory
     records to exist for the simulation. If no currencies exist, the
     tick is silently skipped (economy not yet initialized).
+
+    ``non_producing_agent_ids`` are the agents that do not produce this
+    tick. The simulation layer computes them (``child_agent_ids`` of the
+    demography orchestrator, agents under ``CHILDHOOD_END_YEARS``) and
+    passes the set in, because the economy does not know ages and must not
+    import demography. They still consume and hold cash; they get no
+    output, inventory row or production ledger row from production.
     """
     currencies = list(Currency.objects.filter(simulation=simulation).order_by("id"))
     if not currencies:
@@ -256,6 +267,8 @@ def process_economy_tick_new(simulation, tick: int) -> None:
         agent_outputs: list[dict] = []
 
         for agent in agents:
+            if agent.id in non_producing_agent_ids:
+                continue
             good_code, quantity = compute_agent_output(
                 agent_role=agent.role,
                 zone_economy=ze,

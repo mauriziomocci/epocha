@@ -147,6 +147,27 @@ class NonPositiveTickError(ValueError):
     """
 
 
+def _require_positive_years_per_tick(tick_duration_hours: float, acceleration: float) -> float:
+    """Simulated years per tick, refusing a clock that does not move forward.
+
+    Shared by `years_per_tick` and `at_least_adolescent_filter`: the second
+    applies to simulations whose ticks may exceed a year, so it needs the
+    positivity check without the `dt <= 1` domain of the first.
+
+    Raises:
+        NonPositiveTickError: when `dt` is zero, negative or NaN.
+    """
+    dt = (tick_duration_hours / HOURS_PER_YEAR) * acceleration
+    # Written as `not dt > 0` rather than `dt <= 0` so NaN, for which every
+    # comparison is false, is rejected too.
+    if not dt > 0.0:
+        raise NonPositiveTickError(
+            f"a tick of {tick_duration_hours} hours at acceleration {acceleration} spans "
+            f"{dt} simulated years; demography needs a tick of positive length"
+        )
+    return dt
+
+
 def years_per_tick(tick_duration_hours: float, acceleration: float) -> float:
     """Simulated years per tick, `dt = tick_duration_hours / 8760 * acceleration`.
 
@@ -172,14 +193,7 @@ def years_per_tick(tick_duration_hours: float, acceleration: float) -> float:
             negative or NaN.
         TickLongerThanAYearError: when `dt > 1`, infinity included.
     """
-    dt = (tick_duration_hours / HOURS_PER_YEAR) * acceleration
-    # Written as `not dt > 0` rather than `dt <= 0` so NaN, for which every
-    # comparison is false, is rejected too.
-    if not dt > 0.0:
-        raise NonPositiveTickError(
-            f"a tick of {tick_duration_hours} hours at acceleration {acceleration} spans "
-            f"{dt} simulated years; demography needs a tick of positive length"
-        )
+    dt = _require_positive_years_per_tick(tick_duration_hours, acceleration)
     if dt > 1.0:
         raise TickLongerThanAYearError(
             f"a tick of {tick_duration_hours} hours at acceleration {acceleration} spans "
@@ -634,6 +648,34 @@ def minor_agent_ids(simulation: Any, tick: int) -> set[int]:
     }
 
 
+def child_agent_ids(simulation: Any, tick: int) -> set[int]:
+    """Ids of the living agents still under `CHILDHOOD_END_YEARS` at `tick`.
+
+    The economy's production step skips these agents; the simulation layer
+    asks here and hands the ids over, because the economy must not import
+    demography. The complement of `at_least_adolescent_filter`, so the age
+    predicate lives once.
+
+    Unlike `minor_agent_ids` it does not check `is_demography_enabled`: the
+    rule applies to every simulation, and an agent with no `birth_tick` is
+    judged on its integer `age` column. A missing template reads as
+    acceleration 1.0 (`_age_clock`).
+
+    Cost: two queries, the world's tick length and one set-based read of the
+    living agents' ids, never a query per agent.
+    """
+    from epocha.apps.agents.models import Agent
+
+    template = _load_simulation_template(simulation, tick)
+    tick_duration_hours, acceleration = _age_clock(simulation, template)
+    children = (
+        Agent.objects.filter(simulation=simulation, is_alive=True)
+        .exclude(at_least_adolescent_filter(tick, tick_duration_hours, acceleration))
+        .values_list("id", flat=True)
+    )
+    return set(children)
+
+
 def exposure_age(agent: Any, context: DemographyTickContext, tick_duration_hours: float) -> float:
     """The age at which this tick's mortality is charged: at the START of its interval.
 
@@ -1081,6 +1123,51 @@ def _fertile_window_filter(tick: int, tick_duration_hours: float, acceleration: 
         birth_tick__gte=tick - oldest_elapsed,
         birth_tick__lte=tick - youngest_elapsed,
     )
+
+
+CHILDHOOD_END_YEARS: int = 10
+"""Age in years at which childhood ends for the economy's production step.
+
+Source of the number: the World Health Organization, *Adolescent health and
+development*, and Sawyer et al. (2018), *Lancet Child & Adolescent Health*
+2(3), 223-228, which place the start of adolescence at 10 years. That is a
+statistical health band, not a measure of the capacity to work.
+
+Used to decide who produces, the value is a tunable heuristic, not an
+empirical constant: Humphries (2010), *Childhood and Child Labour in the
+British Industrial Revolution*, documents child labour in England between
+1790 and 1850, and no verified source fixes an age at which production is
+nil in every era; that is why production does not wait for
+`migration.adulthood_age`. The agent-life-course work item (FR-007) owns the
+long-term home of this rule.
+
+An integer on purpose: the `age__gte` branch of `at_least_adolescent_filter`
+compares an integer column, and Django sends a float bound as `int(x)`,
+truncated toward zero.
+"""
+
+
+def at_least_adolescent_filter(tick: int, tick_duration_hours: float, acceleration: float) -> Q:
+    """Filter the agents who have reached `CHILDHOOD_END_YEARS` at `tick`, in SQL.
+
+    The predicate of the life-course FR-001b, and the one `child_agent_ids`
+    negates: an integer bound on `birth_tick` found with
+    `_fewest_ticks_to_reach`, the age reader's own arithmetic, never the
+    floating-point `age_in_years`, so the boundary is exact at every tick
+    length. An agent with a NULL `birth_tick` falls back to the integer
+    `age` column, which only advances where demography ran.
+
+    Only the positivity of the clock is checked, not `dt <= 1`: the rule also
+    applies to simulations that never ran demography, whose ticks may be
+    longer than a year. A non-positive clock stays a loud configuration
+    error, because the edge search would never terminate.
+
+    Raises:
+        NonPositiveTickError: the clock does not move forward.
+    """
+    _require_positive_years_per_tick(tick_duration_hours, acceleration)
+    edge = _fewest_ticks_to_reach(CHILDHOOD_END_YEARS, tick_duration_hours, acceleration)
+    return Q(birth_tick__lte=tick - edge) | Q(birth_tick__isnull=True, age__gte=CHILDHOOD_END_YEARS)
 
 
 # The edge searches below correct the quotient's estimate by whole ticks.

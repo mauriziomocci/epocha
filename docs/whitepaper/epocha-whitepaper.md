@@ -474,9 +474,9 @@ not Methods-grade.
 
 ## 3.3 Cross-module integration contracts (treasury, subsistence, outlook)
 
-Three explicit functions form the contract surface between demography and
-the economy/world subsystems. They were extracted from inline mutations and
-ad hoc lookups during Demography Plan 1 to make integration boundaries
+Four explicit functions form the contract surface between demography and
+the economy/world subsystems; the first three were extracted from inline mutations and
+ad hoc lookups during Demography Plan 1 and the fourth was added with the newborn price fix, to make integration boundaries
 testable in isolation and auditable as a single point of dependency
 between subsystems. Implicit globals were rejected because they hide the
 coupling and make the demography module impossible to test without booting
@@ -487,6 +487,7 @@ a full economy.
 | Treasury credit | `add_to_treasury(government, currency_code, amount)` in `epocha/apps/world/government.py` | Adds `amount` of `currency_code` to `government.government_treasury` (a JSON map from currency code to balance) and persists the row. | Called from `epocha/apps/economy/engine.py` (taxation), from `epocha/apps/economy/property_market.py` (sale proceeds of an ownerless government/public property), and from inheritance/estate-tax logic in the demography subsystem; implemented in `world/government.py`. |
 | Subsistence threshold | `compute_subsistence_threshold(simulation, zone)` in `epocha/apps/demography/context.py` | Returns the per-agent per-tick wealth flow needed to consume essential goods at the zone's current market prices, using `GoodCategory.is_essential` and the `SUBSISTENCE_NEED_PER_AGENT` constant from `economy/market.py`. | Called by `demography/fertility.py::becker_modulation`; implemented in `demography/context.py`. The two simulation-wide terms of the average -- banking confidence and government stability -- are loaded by `context.load_outlook_terms(simulation)` and may be passed in by a caller evaluating many agents in one tick; only agent mood is read per agent. The average is unchanged either way. |
 | Aggregate outlook | `compute_aggregate_outlook(agent, outlook_terms=None)` in `epocha/apps/demography/context.py` | Returns a scalar in `[-1, 1]` summarizing the agent's economic perception as the equally-weighted average of agent mood, banking confidence, and government stability, each rescaled from `[0, 1]` to `[-1, 1]`. Documented as a tunable design heuristic, not derived from Jones and Tertilt (2008). | Called by `demography/fertility.py::becker_modulation`; implemented in `demography/context.py`. |
+| Children who do not produce | `child_agent_ids(simulation, tick) -> set[int]` in `epocha/apps/demography/orchestrator.py` | Returns the ids of the living agents excluded by `at_least_adolescent_filter`, that is, under `CHILDHOOD_END_YEARS`. | Called by `simulation/engine.py` (`run_economy`, `SimulationEngine.run_tick`); consumed by `economy/engine.py::process_economy_tick_new` as the ids that do not produce. |
 
 ## 3.4 RNG strategy and reproducibility
 
@@ -689,6 +690,8 @@ declares `demography_enabled`; the era template's presence cannot serve as the
 predicate, since seven production sites already apply a default when the key
 is absent, so a simulation that declares nothing already behaves like one that
 declares the default.
+
+Before the economy step, the simulation layer asks `child_agent_ids` for the ids of the living agents under `CHILDHOOD_END_YEARS` (10 years, measured on the canonical age) and passes them to `process_economy_tick_new` in both paths, `run_economy` and `SimulationEngine.run_tick`; those agents are skipped by production. The economy never imports demography: the simulation layer is the only caller of both. The predicate applies whether or not the simulation opted into demography.
 
 Agents younger than the era template's `migration.adulthood_age`, measured on the canonical age derived from `birth_tick`, are excluded from the per-tick decision loop, both in the Celery chord and in the sequential engine path, so a newborn can never choose `move_to` and leave its household alone. The predicate is `minor_agent_ids` in `orchestrator.py`; it is empty, at no query cost, for simulations that have not opted into demography.
 
@@ -2284,7 +2287,7 @@ The economy base layer is the substrate that turns agent activity into productio
 
 ### Model
 
-Each tick, every zone runs a nine-step cycle: expectations update (§4.2.1), CES production per agent, tâtonnement clearing of the zone market, the credit step (§4.2.2), the conserved factor-income partition (rent, wages, profit), flat income taxation into the treasury, essential consumption, the money-supply/wealth/mood pass, and deposit recalculation. Production converts each agent's role-specific factor inputs into a good quantity through the CES aggregator with per-good template parameters (scale `A`, elasticity of substitution `σ`, normalized factor weights `αᵢ`). The zone market collects supply (holdings above the subsistence reserve) and demand (subsistence gaps, plus a cash-budgeted discretionary demand for non-essential goods), adjusts prices proportionally to relative excess demand, and settles trades under short-side proportional rationing with an affordability guard, essential goods first, in a deterministic order. The zone output value `V` — production valued at the zone's own equilibrium prices — is then partitioned into factor incomes that sum to exactly `V` and credited as the tick's only money injection; taxation and all sales are pure transfers. The money aggregate `M` is recomputed every tick as the circulating cash of living agents, and the Fisher identity is evaluated as a diagnostic comparing the injected factor income against the nominal output value.
+Each tick, every zone runs a nine-step cycle: expectations update (§4.2.1), CES production per agent, tâtonnement clearing of the zone market, the credit step (§4.2.2), the conserved factor-income partition (rent, wages, profit), flat income taxation into the treasury, essential consumption, the money-supply/wealth/mood pass, and deposit recalculation. Production excludes the agent ids passed in by the simulation layer, the agents under `CHILDHOOD_END_YEARS` = 10 years (a tunable heuristic, with Humphries 2010, on child labour in the British Industrial Revolution, as its reason); those agents get no output, inventory row or production ledger row, while they still consume. Production converts each agent's role-specific factor inputs into a good quantity through the CES aggregator with per-good template parameters (scale `A`, elasticity of substitution `σ`, normalized factor weights `αᵢ`). The zone market collects supply (holdings above the subsistence reserve) and demand (subsistence gaps, plus a cash-budgeted discretionary demand for non-essential goods), adjusts prices proportionally to relative excess demand, and settles trades under short-side proportional rationing with an affordability guard, essential goods first, in a deterministic order. The zone output value `V` — production valued at the zone's own equilibrium prices — is then partitioned into factor incomes that sum to exactly `V` and credited as the tick's only money injection; taxation and all sales are pure transfers. The money aggregate `M` is recomputed every tick as the circulating cash of living agents, and the Fisher identity is evaluated as a diagnostic comparing the injected factor income against the nominal output value.
 
 ### Equations
 
@@ -3230,6 +3233,8 @@ work item.
 - Human Mortality Database (HMD) (2024). University of California,
   Berkeley (USA) and Max Planck Institute for Demographic Research
   (Germany). https://www.mortality.org
+- Humphries, J. (2010). *Childhood and Child Labour in the British
+  Industrial Revolution*. Cambridge University Press, Cambridge.
 - Iannaccone, L. R. (1992). Sacrifice and stigma: reducing free-riding
   in cults, communes, and other collectives. *Journal of Political
   Economy*, 100(2), 271-291. https://doi.org/10.1086/261818

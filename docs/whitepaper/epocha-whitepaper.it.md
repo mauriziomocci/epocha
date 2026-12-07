@@ -510,9 +510,9 @@ resto del documento ma non è di livello Metodi.
 
 ## 3.3 Contratti di integrazione cross-modulo (treasury, subsistence, outlook)
 
-Tre funzioni esplicite formano la superficie di contratto fra demografia e
-i sottosistemi economia/mondo. Sono state estratte da mutazioni inline e
-lookup ad hoc durante il Plan 1 di Demografia per rendere i confini di
+Quattro funzioni esplicite formano la superficie di contratto fra demografia e
+i sottosistemi economia/mondo; le prime tre sono state estratte da mutazioni inline e
+lookup ad hoc durante il Plan 1 di Demografia e la quarta è stata aggiunta con la correzione dei prezzi dei neonati, per rendere i confini di
 integrazione testabili in isolamento e auditabili come un singolo punto
 di dipendenza fra sottosistemi. I global impliciti sono stati rifiutati
 perché nascondono l'accoppiamento e rendono il modulo di demografia
@@ -523,6 +523,7 @@ impossibile da testare senza avviare un'economia completa.
 | Treasury credit | `add_to_treasury(government, currency_code, amount)` in `epocha/apps/world/government.py` | Aggiunge `amount` di `currency_code` a `government.government_treasury` (una mappa JSON da codice di valuta a saldo) e persiste la riga. | Chiamato da `epocha/apps/economy/engine.py` (tassazione), da `epocha/apps/economy/property_market.py` (ricavo della vendita di una proprietà governativa/pubblica senza proprietario agente) e dalla logica di eredità/imposta di successione nel sottosistema demografico; implementato in `world/government.py`. |
 | Subsistence threshold | `compute_subsistence_threshold(simulation, zone)` in `epocha/apps/demography/context.py` | Restituisce il flusso di ricchezza per agente per tick necessario a consumare beni essenziali ai prezzi correnti del mercato della zona, usando `GoodCategory.is_essential` e la costante `SUBSISTENCE_NEED_PER_AGENT` da `economy/market.py`. | Chiamato da `demography/fertility.py::becker_modulation`; implementato in `demography/context.py`. I due termini della media che descrivono l'intera simulazione -- fiducia bancaria e stabilità governativa -- sono caricati da `context.load_outlook_terms(simulation)` e possono essere passati da un chiamante che valuta molti agenti nello stesso tick; solo l'umore è letto per agente. La media non cambia in nessuno dei due casi. |
 | Aggregate outlook | `compute_aggregate_outlook(agent, outlook_terms=None)` in `epocha/apps/demography/context.py` | Restituisce uno scalare in `[-1, 1]` che riassume la percezione economica dell'agente come media equiponderata di umore dell'agente, fiducia bancaria e stabilità governativa, ciascuno riscalato da `[0, 1]` a `[-1, 1]`. Documentato come euristica di design tunabile, non derivata da Jones e Tertilt (2008). | Chiamato da `demography/fertility.py::becker_modulation`; implementato in `demography/context.py`. |
+| Bambini che non producono | `child_agent_ids(simulation, tick) -> set[int]` in `epocha/apps/demography/orchestrator.py` | Restituisce gli id degli agenti vivi esclusi da `at_least_adolescent_filter`, cioè più giovani di `CHILDHOOD_END_YEARS`. | Chiamato da `simulation/engine.py` (`run_economy`, `SimulationEngine.run_tick`); consumato da `economy/engine.py::process_economy_tick_new` come gli id che non producono. |
 
 ## 3.4 Strategia RNG e riproducibilità
 
@@ -728,6 +729,8 @@ template per epoca non può fare da predicato, dato che sette punti del codice
 di produzione applicano già un default quando la chiave manca, quindi una
 simulazione che non dichiara nulla si comporta già come una che dichiara il
 default.
+
+Prima dello step dell'economia, lo strato di simulazione chiede a `child_agent_ids` gli id degli agenti vivi più giovani di `CHILDHOOD_END_YEARS` (10 anni, misurati sull'età canonica) e li passa a `process_economy_tick_new` in entrambi i percorsi, `run_economy` e `SimulationEngine.run_tick`; la produzione salta quegli agenti. L'economia non importa mai la demografia: lo strato di simulazione è l'unico chiamante di entrambe. Il predicato vale sia che la simulazione abbia attivato la demografia sia che no.
 
 Gli agenti più giovani del `migration.adulthood_age` del template d'epoca, misurati sull'età canonica derivata da `birth_tick`, sono esclusi dal ciclo decisionale di ogni tick, sia nel chord Celery sia nel percorso sequenziale del motore, quindi un neonato non può mai scegliere `move_to` e lasciare da solo il proprio nucleo. Il predicato è `minor_agent_ids` in `orchestrator.py`; per le simulazioni che non hanno attivato la demografia l'insieme è vuoto e non costa alcuna query.
 
@@ -2358,7 +2361,7 @@ Il layer base dell'economia è il substrato che trasforma l'attività degli agen
 
 ### Modello
 
-Ad ogni tick, ogni zona esegue un ciclo a nove step: aggiornamento delle aspettative (§4.2.1), produzione CES per agente, clearing tâtonnement del mercato zonale, lo step del credito (§4.2.2), la partizione conservativa dei redditi da fattori (rendita, salari, profitto), la tassazione piatta sul reddito verso il tesoro, il consumo essenziale, la passata massa monetaria/ricchezza/umore, e il ricalcolo dei depositi. La produzione converte gli input fattoriali specifici del ruolo di ciascun agente in una quantità di bene attraverso l'aggregatore CES con parametri per bene da template (scala `A`, elasticità di sostituzione `σ`, pesi fattoriali normalizzati `αᵢ`). Il mercato zonale raccoglie l'offerta (scorte sopra la riserva di sussistenza) e la domanda (gap di sussistenza, più una domanda discrezionale vincolata dal budget di cassa per i beni non essenziali), aggiusta i prezzi proporzionalmente all'eccesso relativo di domanda, e regola gli scambi con razionamento proporzionale sul lato corto e una guardia di affordability, beni essenziali per primi, in ordine deterministico. Il valore dell'output della zona `V` — la produzione valorizzata ai prezzi di equilibrio della zona stessa — è poi ripartito in redditi da fattori che sommano esattamente a `V` e accreditati come unica iniezione monetaria del tick; la tassazione e tutte le vendite sono puri trasferimenti. L'aggregato monetario `M` è ricalcolato ogni tick come cassa circolante degli agenti vivi, e l'identità di Fisher è valutata come diagnostica confrontando il reddito da fattori iniettato con il valore nominale dell'output.
+Ad ogni tick, ogni zona esegue un ciclo a nove step: aggiornamento delle aspettative (§4.2.1), produzione CES per agente, clearing tâtonnement del mercato zonale, lo step del credito (§4.2.2), la partizione conservativa dei redditi da fattori (rendita, salari, profitto), la tassazione piatta sul reddito verso il tesoro, il consumo essenziale, la passata massa monetaria/ricchezza/umore, e il ricalcolo dei depositi. La produzione esclude gli id passati dallo strato di simulazione, cioè gli agenti più giovani di `CHILDHOOD_END_YEARS` = 10 anni (un'euristica tunabile, con Humphries 2010, sul lavoro minorile nella Rivoluzione industriale britannica, come ragione); quegli agenti non ricevono output, riga di inventario né riga di ledger di produzione, mentre continuano a consumare. La produzione converte gli input fattoriali specifici del ruolo di ciascun agente in una quantità di bene attraverso l'aggregatore CES con parametri per bene da template (scala `A`, elasticità di sostituzione `σ`, pesi fattoriali normalizzati `αᵢ`). Il mercato zonale raccoglie l'offerta (scorte sopra la riserva di sussistenza) e la domanda (gap di sussistenza, più una domanda discrezionale vincolata dal budget di cassa per i beni non essenziali), aggiusta i prezzi proporzionalmente all'eccesso relativo di domanda, e regola gli scambi con razionamento proporzionale sul lato corto e una guardia di affordability, beni essenziali per primi, in ordine deterministico. Il valore dell'output della zona `V` — la produzione valorizzata ai prezzi di equilibrio della zona stessa — è poi ripartito in redditi da fattori che sommano esattamente a `V` e accreditati come unica iniezione monetaria del tick; la tassazione e tutte le vendite sono puri trasferimenti. L'aggregato monetario `M` è ricalcolato ogni tick come cassa circolante degli agenti vivi, e l'identità di Fisher è valutata come diagnostica confrontando il reddito da fattori iniettato con il valore nominale dell'output.
 
 ### Equazioni
 
@@ -3023,6 +3026,8 @@ Il codebase è open source sotto licenza Apache 2.0 a https://github.com/maurizi
 - Human Mortality Database (HMD) (2024). University of California,
   Berkeley (USA) and Max Planck Institute for Demographic Research
   (Germany). https://www.mortality.org
+- Humphries, J. (2010). *Childhood and Child Labour in the British
+  Industrial Revolution*. Cambridge University Press, Cambridge.
 - Iannaccone, L. R. (1992). Sacrifice and stigma: reducing free-riding
   in cults, communes, and other collectives. *Journal of Political
   Economy*, 100(2), 271-291. https://doi.org/10.1086/261818

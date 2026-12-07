@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.gis.geos import Point, Polygon
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 import epocha.apps.economy.engine as engine_module
@@ -201,6 +201,52 @@ def setup_economy(simulation):
         "subsistence": subsistence,
         "luxury": luxury,
     }
+
+
+def _production_by_agent(simulation, tick) -> dict[int, float]:
+    """Quantity produced at `tick`, summed per receiving agent."""
+    totals: dict[int, float] = {}
+    rows = EconomicLedger.objects.filter(
+        simulation=simulation, tick=tick, transaction_type="production"
+    )
+    for row in rows:
+        totals[row.to_agent_id] = totals.get(row.to_agent_id, 0.0) + row.quantity
+    return totals
+
+
+@pytest.mark.django_db
+class TestNonProducingAgents:
+    """Agents whose ids the simulation layer passes do not produce (FR-003)."""
+
+    def test_non_producing_agent_gets_no_output(self, simulation, setup_economy):
+        zone = setup_economy["zone"]
+        child = Agent.objects.create(
+            simulation=simulation,
+            name="Newborn",
+            role="child",
+            personality={},
+            location=Point(50, 50),
+            zone=zone,
+            health=1.0,
+            wealth=0.0,
+            age=0,
+        )
+        farmer = setup_economy["farmer"]
+
+        # Reference: the same world with the child allowed to produce. The
+        # savepoint is rolled back so the second call starts from the same state.
+        savepoint = transaction.savepoint()
+        process_economy_tick_new(simulation, tick=1)
+        reference = _production_by_agent(simulation, 1)
+        transaction.savepoint_rollback(savepoint)
+        assert child.id in reference, "precondition: the fallback lets the child produce today"
+
+        process_economy_tick_new(simulation, tick=1, non_producing_agent_ids=frozenset({child.id}))
+
+        assert not AgentInventory.objects.filter(agent=child).exists()
+        produced = _production_by_agent(simulation, 1)
+        assert child.id not in produced
+        assert produced[farmer.id] == pytest.approx(reference[farmer.id], abs=1e-9)
 
 
 @pytest.mark.django_db
