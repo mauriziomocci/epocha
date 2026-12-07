@@ -28,7 +28,8 @@ dL/dt = 2 k (p - p*) z(p) < 0 for every p != p*. The discrete process
 p <- p + k z(p) converges only with a small enough step (near p* the
 condition is k < 2 / |z'(p*)|), which is why the old loop needed a step
 cap. The root is therefore found directly (``_clear_good``), without an
-adjustment rate, a convergence loop or the risk of oscillating. Where the
+adjustment rate or the risk of oscillating; the root finder is bounded
+(Brent's method, at most ``_CLEARING_MAXITER`` iterations). Where the
 demand has a flat stretch at the level S every price of the stretch is a
 root. For the essential good the lowest is taken (``MIN_PRICE``); for any
 other good the price is a deterministic point of the stretch, chosen by

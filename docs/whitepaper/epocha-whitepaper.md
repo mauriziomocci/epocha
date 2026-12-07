@@ -2916,7 +2916,8 @@ the correction are not comparable.
 - In a food shortage whose buyers have spent their cash, demand is zero at
   every admitted price and the good clears at `MIN_PRICE` as a free good: the
   price and the subsistence threshold read by demography sit at the floor
-  during that famine (scenario SC-014, from tick 3).
+  during that famine (observed in the SC-014 test world and recorded in the
+  feature plan; no test asserts the branch).
 - Money is created in shortage: `V` is valued at the clearing prices, so the
   essential good creates at most `Q · min(C_b/S, p_base·(G/S)^(1/ε))` per tick,
   that is at most `1.0341 · Q · p_base` for `S/G = 0.99` and `10.08 · Q · p_base`
