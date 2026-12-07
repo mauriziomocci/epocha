@@ -138,6 +138,11 @@ def test_diagnosis_scenario(diagnosis_world, caplog):
     Pins the correct outcome of the model in this world: food is a free
     good (price `MIN_PRICE`), newborns do not produce, money is conserved
     and founders keep their cash.
+
+    Checks (b) and (d) never failed on the old code at this scale (the money
+    supply and the founders' cash only broke at the diagnosis scale): they
+    guard against regression only; the red-on-old-code checks are (a), (c)
+    and (e).
     """
     simulation, children = diagnosis_world
     child_ids = [child.id for child in children]

@@ -4,8 +4,9 @@ Each zone has a local market. Every good is cleared on its own: the price
 of a good is the root of D(p) = S, with D the aggregate demand re-evaluated
 at each candidate price and S the aggregate offer (Walras 1874). The
 discretionary demand of a non-essential good is zero below a threshold
-(0.01 per agent), so D can be discontinuous and a root may not exist; the
-price then stops at the jump, with |D - S| at most that threshold per agent.
+(``_MIN_DISCRETIONARY_QUANTITY``, 0.01 per agent), so D can be discontinuous
+and a root may not exist; the price then stops at the jump, with |D - S| at
+most that threshold per agent.
 ``scipy.optimize.brentq`` documents a continuous f as its requirement.
 
 Why separable partial equilibria. Cash sits outside the goods markets: each
@@ -90,6 +91,12 @@ MAX_PRICE_RATIO = 100.0
 # demand at every price). A numerical floor, not a model value. Tunable
 # design parameter.
 MIN_PRICE = 0.01
+# Smallest discretionary quantity an agent will order: below it the want is
+# dropped to zero (it makes aggregate demand discontinuous, see the module
+# docstring, and bounds the clearing error at this quantity per agent). A
+# numerical cutoff with no empirical source: a tunable tolerance, kept at
+# its pre-existing value.
+_MIN_DISCRETIONARY_QUANTITY = 0.01
 # Subsistence need per agent per essential good per tick.
 # Extracted on 2026-04-18 as part of the Demography Plan 1 integration
 # contract (see docs/superpowers/specs/2026-04-18-demography-design-it.md).
@@ -165,10 +172,19 @@ def _resolve_anchors(
 
     The MKT-6 rule (prefer the template's calibrated reference over this
     tick's starting price, so the reference does not drift across ticks),
-    kept in one place for every caller that needs an anchor.
+    kept in one place for every caller that needs an anchor. A non-positive
+    anchor is refused by good code (``ValueError``), as a negative elasticity is.
     """
     base_prices = base_prices or {}
-    return {code: base_prices.get(code, current_prices.get(code, 1.0)) for code in codes}
+    anchors = {code: base_prices.get(code, current_prices.get(code, 1.0)) for code in codes}
+    for code, anchor in anchors.items():
+        if anchor <= 0:
+            raise ValueError(
+                f"Good {code!r} has a non-positive base price ({anchor}): the "
+                "demand response (p / p_base) and the clearing bracket "
+                "(log of the ceiling) are undefined."
+            )
+    return anchors
 
 
 def _agent_offers(inv: dict, essential_codes: set[str]) -> dict[str, float]:
@@ -236,7 +252,7 @@ def _discretionary_quantity(
     # cash * _DISCRETIONARY_SPEND_FRACTION (MKT-5 fix).
     budget = inv.get("cash_amount", 0.0) * _DISCRETIONARY_SPEND_FRACTION * budget_share
     quantity = min(_MAX_DISCRETIONARY_DEMAND, budget / max(price, EPSILON))
-    return quantity if quantity > 0.01 else 0.0
+    return quantity if quantity > _MIN_DISCRETIONARY_QUANTITY else 0.0
 
 
 def _desired_quantity(

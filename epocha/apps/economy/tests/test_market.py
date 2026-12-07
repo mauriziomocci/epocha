@@ -249,6 +249,12 @@ class TestClearingPrices:
         with pytest.raises(ValueError, match="subsistence"):
             self._clear(inventories, goods, {"subsistence": 1.0}, {"subsistence": 1.0})
 
+    @pytest.mark.parametrize("base_price", [0.0, -1.0])
+    def test_non_positive_base_price_raises_through_clearing(self, base_price):
+        inventories = _buyers(2, holdings=0.0, cash=10.0) + [_seller(1.0)]
+        with pytest.raises(ValueError, match="subsistence"):
+            self._clear(inventories, ESSENTIAL, {"subsistence": 1.0}, {"subsistence": base_price})
+
 
 class TestExecuteTrades:
     """MKT-2: realized trade volume must conserve quantity.
@@ -427,6 +433,16 @@ class TestEssentialDemand:
                 price=2.0,
                 goods=goods,
                 base_prices={"subsistence": 1.0},
+            )
+
+    @pytest.mark.parametrize("base_price", [0.0, -1.0])
+    def test_non_positive_base_price_of_an_essential_good_raises(self, base_price):
+        with pytest.raises(ValueError, match="subsistence"):
+            self._want(
+                holdings=0.5,
+                cash=100.0,
+                price=2.0,
+                base_prices={"subsistence": base_price},
             )
 
     def test_anchor_falls_back_to_start_of_tick_price(self):
