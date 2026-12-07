@@ -1,4 +1,4 @@
-STATO: BOZZA - round 11 corretto, in attesa del round 12
+STATO: APPROVATA DALLA TRINITÀ (D-07-E-8, provvisoria fino alla conferma dell'utente) - audit CONVERGED al round 12
 
 # Feature Specification: difetti dell'economia emersi con le nascite
 
@@ -6,7 +6,7 @@ STATO: BOZZA - round 11 corretto, in attesa del round 12
 
 **Created**: 2026-12-07
 
-**Status**: Draft (fase 2). Disegno in tre passi in `design-three-steps.md`. Audit avversariale round 1-11: NOT CONVERGED; i rilievi di ogni round sono corretti nella sezione «Revisione dopo l'audit round N» corrispondente, con le decisioni della Trinità D-07-E-5 (domanda essenziale) e D-07-E-7 (offerta nulla). Il tetto di 4 round fissato da D-07-E-4 (punto 5) è esteso da D-07-E-6: oltre il tetto i round continuano fino a CONVERGED, per la regola d'oro del progetto (D-11). Il round 7, verifica del delta del round 6, ha trovato risolti i quattro rilievi del round 6 e un solo residuo, questa riga di stato, corretta qui (sezione «Revisione dopo l'audit round 7»). Il round 8, sull'intera parte normativa, ha trovato 1 INCORRECT, 2 INCONSISTENT e 1 MISSING, corretti nella sezione «Revisione dopo l'audit round 8». Il round 9 ha trovato 1 INCORRECT e 2 MISSING, corretti nella sezione «Revisione dopo l'audit round 9». Il round 10 ha trovato 1 INCONSISTENT e tre note minori, corretti nella sezione «Revisione dopo l'audit round 10». Il round 11 ha trovato 1 INCORRECT, la provenienza del 18,3, corretto nella sezione «Revisione dopo l'audit round 11». Il prossimo è il round 12, di sola verifica: la spec non è dichiarata CONVERGED finché un round non lo scrive.
+**Status**: Draft (fase 2). Disegno in tre passi in `design-three-steps.md`. Audit avversariale round 1-11: NOT CONVERGED; round 12: CONVERGED; i rilievi di ogni round sono corretti nella sezione «Revisione dopo l'audit round N» corrispondente, con le decisioni della Trinità D-07-E-5 (domanda essenziale) e D-07-E-7 (offerta nulla). Il tetto di 4 round fissato da D-07-E-4 (punto 5) è esteso da D-07-E-6: oltre il tetto i round continuano fino a CONVERGED, per la regola d'oro del progetto (D-11). Il round 7, verifica del delta del round 6, ha trovato risolti i quattro rilievi del round 6 e un solo residuo, questa riga di stato, corretta qui (sezione «Revisione dopo l'audit round 7»). Il round 8, sull'intera parte normativa, ha trovato 1 INCORRECT, 2 INCONSISTENT e 1 MISSING, corretti nella sezione «Revisione dopo l'audit round 8». Il round 9 ha trovato 1 INCORRECT e 2 MISSING, corretti nella sezione «Revisione dopo l'audit round 9». Il round 10 ha trovato 1 INCONSISTENT e tre note minori, corretti nella sezione «Revisione dopo l'audit round 10». Il round 11 ha trovato 1 INCORRECT, la provenienza del 18,3, corretto nella sezione «Revisione dopo l'audit round 11». Il round 12, verifica del delta del round 11, ha dato CONVERGED senza rilievi (una nota minore non bloccante). Approvazione della fase 2 della Trinità in D-07-E-8, con l'apertura `spec` della finestra di autonomia del 07/12; resta provvisoria fino alla conferma dell'utente. Nota storica: la spec non è dichiarata CONVERGED finché un round non lo scrive.
 
 **Input**: correggere i difetti dell'economia emersi quando le nascite sono cablate nel ciclo dei tick: il neonato che produce lusso, il ciclo dei prezzi a quantità fisse, l'avviso di non convergenza che cita una causa sbagliata.
 
@@ -493,4 +493,8 @@ Round 11 (solo delta del round 10): NOT CONVERGED, 1 INCORRECT, 0 UNJUSTIFIED, 0
 
 - INCORRECT (provenienza del 18,3): non è un arrotondamento di 17,88 ma la mediana dei tick 2-3 della misura a 72 tick (`misura-termini.md:147,152`); corretto nel Contesto e nella sezione del round 10.
 - Nota minore: 0,17 descritto come incremento per tick della mediana delle scorte, con la serie.
+
+## Esito dell'audit round 12
+
+Round 12 (solo delta del round 11; il resto si appoggia al round 8, verifica dell'intera parte normativa a `cd1508a`, e ai round 9-11): CONVERGED, 0 INCORRECT, 0 UNJUSTIFIED, 0 INCONSISTENT, 0 MISSING, una nota minore non bloccante (la riga 147 di `misura-termini.md` chiama quei valori «media per tick» delle mediane; «mediana dei tick 2-3» resta vero).
 
